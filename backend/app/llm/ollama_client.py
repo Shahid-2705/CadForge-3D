@@ -1,4 +1,3 @@
-import json
 import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -10,7 +9,7 @@ logger = logging.getLogger("cadforge.ollama")
 
 
 class OllamaClient:
-    """GPU-accelerated local inference client for Ollama on NVIDIA RTX 5060."""
+    """Local Ollama inference with a configurable CPU budget."""
 
     def __init__(self, base_url: Optional[str] = None, model: Optional[str] = None):
         self.base_url = (base_url or settings.ollama_base_url).rstrip("/")
@@ -45,7 +44,7 @@ class OllamaClient:
         max_tokens: int = 2048,
     ) -> Tuple[str, Dict[str, Any]]:
         """
-        Sends chat completion request to local Ollama with GPU acceleration.
+        Sends a chat completion request to local Ollama.
         Returns response text and inference telemetry (latency_ms, tokens_per_second).
         """
         target_model = model or self.model
@@ -54,10 +53,13 @@ class OllamaClient:
             "model": target_model,
             "messages": messages,
             "stream": False,
+            "keep_alive": settings.ollama_keep_alive,
             "options": {
                 "temperature": temperature,
                 "num_predict": max_tokens,
-                "num_gpu": 99,  # Full GPU offload on RTX 5060
+                "num_gpu": settings.ollama_gpu_layers,
+                "num_ctx": settings.max_context_length,
+                "num_thread": settings.ollama_cpu_threads,
             },
         }
 
@@ -82,7 +84,7 @@ class OllamaClient:
             "model": target_model,
             "latency_ms": latency_ms,
             "tokens_per_second": tokens_per_sec,
-            "gpu_accelerated": True,
+            "gpu_accelerated": settings.ollama_gpu_layers > 0,
         }
         return content, telemetry
 

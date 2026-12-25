@@ -4,6 +4,8 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+from starlette.concurrency import run_in_threadpool
+
 from app.agents import (
     cad_generator,
     engineering_validator,
@@ -61,7 +63,7 @@ class GenerationService:
 
         return True, None
 
-    async def execute_pipeline(self, request: GenerateRequest) -> GenerateResult:
+    async def execute_pipeline(self, request: GenerateRequest, *, include_glb_base64: bool = True) -> GenerateResult:
         """Executes the full agentic CAD generation and self-repair pipeline."""
         start_time = time.perf_counter()
         design_id = f"des_{uuid.uuid4().hex[:10]}"
@@ -104,7 +106,7 @@ class GenerationService:
             thought, code, plan = feature_engine.synthesize(augmented_prompt, spec)
 
         # Stage 7: Isolated Subprocess Execution
-        compile_res = execute_cad_script(code)
+        compile_res = await run_in_threadpool(execute_cad_script, code, include_glb_base64=include_glb_base64)
         history.append(
             GenerationStep(
                 turn=1,
@@ -121,19 +123,26 @@ class GenerationService:
         current_code = code
 
         while not compile_res.success and attempts <= settings.max_repair_retries:
-            attempts += 1
             repair_code, repair_thought = await repair_agent.repair_code(
                 prompt=augmented_prompt,
                 failed_code=current_code,
                 compile_res=compile_res,
-                preferred_backend=request.preferred_backend,
+                preferred_backend=(
+                    "offline" if telemetry.get("backend") == "offline_universal_engine"
+                    else request.preferred_backend
+                ),
                 preferred_model=request.preferred_model,
             )
+            if repair_code == current_code:
+                break
+            attempts += 1
             current_code = repair_code
             if repair_thought:
                 thought = (thought or "") + f"\n[Repair Turn {attempts}]: {repair_thought}"
 
-            compile_res = execute_cad_script(current_code)
+            compile_res = await run_in_threadpool(
+                execute_cad_script, current_code, include_glb_base64=include_glb_base64
+            )
             history.append(
                 GenerationStep(
                     turn=attempts,

@@ -7,7 +7,7 @@ import traceback
 from pathlib import Path
 
 
-def run_worker(script_path: str, output_dir: str):
+def run_worker(script_path: str, output_dir: str, include_glb_base64: bool = True):
     start_time = time.perf_counter()
     result_data = {
         "success": False,
@@ -84,7 +84,10 @@ def run_worker(script_path: str, output_dir: str):
         param_dict = {p["name"]: float(p["value"]) for p in params if "name" in p and "value" in p}
 
         # Export models (STEP, STL, GLB, DXF, DWG)
-        exported = export_cad_models(result_obj, output_dir=output_dir, file_prefix="model", params=param_dict)
+        exported = export_cad_models(
+            result_obj, output_dir=output_dir, file_prefix="model", params=param_dict,
+            include_glb_base64=include_glb_base64,
+        )
 
         # Also save verified Python script as model.py for direct PY export
         py_export_path = Path(output_dir) / "model.py"
@@ -144,4 +147,4 @@ if __name__ == "__main__":
     if len(sys.argv) < 3:
         print("Usage: python -m app.cad_kernel.worker <script_path> <output_dir>")
         sys.exit(1)
-    run_worker(sys.argv[1], sys.argv[2])
+    run_worker(sys.argv[1], sys.argv[2], "--no-inline-glb" not in sys.argv[3:])

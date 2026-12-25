@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from typing import Optional
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -8,7 +9,7 @@ class Settings(BaseSettings):
     """Application runtime settings for Windows native CAD studio."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=Path(__file__).resolve().parents[2] / ".env",
         env_file_encoding="utf-8",
         extra="ignore"
     )
@@ -34,8 +35,11 @@ class Settings(BaseSettings):
 
     # Ollama settings
     ollama_base_url: str = "http://127.0.0.1:11434"
-    ollama_model: str = "qwen2.5-coder:7b"
-    ollama_reasoning_model: str = "qwen2.5-coder:7b"
+    ollama_model: str = "qwen2.5-coder:3b"
+    ollama_reasoning_model: str = "qwen2.5-coder:3b"
+    ollama_gpu_layers: int = Field(0, ge=0)
+    ollama_cpu_threads: int = Field(default_factory=lambda: min(8, max(1, (os.cpu_count() or 2) // 2)), ge=1)
+    ollama_keep_alive: str = "5m"
 
     # llama.cpp settings
     llama_server_url: str = "http://127.0.0.1:8080"
@@ -43,7 +47,8 @@ class Settings(BaseSettings):
     llm_api_key: str = "local"
     llm_model: str = "cadforge-qwen2.5-coder-7b"
     llm_temperature: float = 0.2
-    llm_timeout_seconds: float = 60.0
+    llm_timeout_seconds: float = 240.0
+    llm_max_output_tokens: int = Field(1536, ge=256)
 
     # Hugging Face Free-Tier inference settings
     hf_token: Optional[str] = None

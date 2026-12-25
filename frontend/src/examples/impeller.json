@@ -1,0 +1,118 @@
+{
+  "parameters": [
+    {
+      "name": "diameter",
+      "value": 120.0,
+      "is_integer": false,
+      "min_val": 12.0,
+      "max_val": 360.0,
+      "step": 0.5,
+      "unit": "mm",
+      "description": "Diameter"
+    },
+    {
+      "name": "height",
+      "value": 38.0,
+      "is_integer": false,
+      "min_val": 3.8,
+      "max_val": 114.0,
+      "step": 0.5,
+      "unit": "mm",
+      "description": "Height"
+    },
+    {
+      "name": "bore_diameter",
+      "value": 16.0,
+      "is_integer": false,
+      "min_val": 1.6,
+      "max_val": 48.0,
+      "step": 0.5,
+      "unit": "mm",
+      "description": "Bore Diameter"
+    },
+    {
+      "name": "blade_count",
+      "value": 12.0,
+      "is_integer": true,
+      "min_val": 2.0,
+      "max_val": 36.0,
+      "step": 1.0,
+      "unit": "count",
+      "description": "Blade Count"
+    },
+    {
+      "name": "sweep_angle",
+      "value": 58.0,
+      "is_integer": false,
+      "min_val": 5.8,
+      "max_val": 174.0,
+      "step": 0.5,
+      "unit": "deg",
+      "description": "Sweep Angle"
+    },
+    {
+      "name": "base_thickness",
+      "value": 7.0,
+      "is_integer": false,
+      "min_val": 0.7,
+      "max_val": 21.0,
+      "step": 0.1,
+      "unit": "mm",
+      "description": "Base Thickness"
+    }
+  ],
+  "validation": {
+    "is_valid": true,
+    "b_rep_validity": "PASSED",
+    "solid_count": 1,
+    "face_count": 123,
+    "edge_count": 638,
+    "vertex_count": 1276,
+    "volume_mm3": 122358.553,
+    "surface_area_mm2": 48843.231,
+    "bounding_box": {
+      "xlen": 120.0,
+      "ylen": 120.0,
+      "zlen": 38.0,
+      "xmin": -60.0,
+      "ymin": -60.0,
+      "zmin": -0.0,
+      "xmax": 60.0,
+      "ymax": 60.0,
+      "zmax": 38.0
+    },
+    "checks": {
+      "non_null_shape": true,
+      "brep_topological_valid": true,
+      "positive_volume": true,
+      "finite_bounding_box": true,
+      "closed_watertight": true,
+      "solid_count_valid": true,
+      "face_count_plausible": true
+    },
+    "step_export_ready": true,
+    "details": "Solid count: 1, Faces: 123, Edges: 638, Vertices: 1276. Volume: 122358.55 mm³, Surface: 48843.23 mm²."
+  },
+  "metrics": {
+    "bounding_box": {
+      "xlen": 120.0,
+      "ylen": 120.0,
+      "zlen": 38.0,
+      "xmin": -60.0,
+      "ymin": -60.0,
+      "zmin": 0.0,
+      "xmax": 60.0,
+      "ymax": 60.0,
+      "zmax": 38.0
+    },
+    "volume_cm3": 122.3586,
+    "volume_mm3": 122358.55,
+    "surface_area_mm2": 48843.23,
+    "is_watertight": true,
+    "face_count": 123,
+    "edge_count": 319,
+    "is_valid": true
+  },
+  "success": true,
+  "execution_ms": 0
+}

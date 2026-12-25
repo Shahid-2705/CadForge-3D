@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from threading import Lock
 from typing import Dict, Optional, Union
 
 from app.config import settings
@@ -12,6 +13,7 @@ from app.schemas import BoundingBox, CADMetrics, CompileResult, ParameterSlider,
 
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+_worker_lock = Lock()
 
 
 def _cleanup_old_runs(base_dir: Path, max_keep: int = 25) -> None:
@@ -34,6 +36,19 @@ def execute_cad_script(
     code: str,
     output_dir: Optional[Union[str, Path]] = None,
     timeout: Optional[int] = None,
+    *,
+    include_glb_base64: bool = True,
+) -> CompileResult:
+    """Serialize CAD workers, which share export aliases and run retention."""
+    with _worker_lock:
+        return _execute_cad_script(code, output_dir, timeout, include_glb_base64)
+
+
+def _execute_cad_script(
+    code: str,
+    output_dir: Optional[Union[str, Path]],
+    timeout: Optional[int],
+    include_glb_base64: bool,
 ) -> CompileResult:
     """
     Executes a CadQuery Python script in an isolated Windows subprocess sandbox.
@@ -62,6 +77,8 @@ def execute_cad_script(
         str(script_path),
         str(out_path),
     ]
+    if not include_glb_base64:
+        cmd.append("--no-inline-glb")
 
     backend_dir = str(settings.backend_root)
     env = os.environ.copy()

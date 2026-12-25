@@ -15,12 +15,12 @@ router = APIRouter(prefix="/api", tags=["generation"])
 
 
 @router.post("/generate", response_model=GenerateResult)
-async def generate_model(req: GenerateRequest) -> GenerateResult:
+async def generate_model(req: GenerateRequest, include_glb_base64: bool = True) -> GenerateResult:
     """
     Translates natural language prompts to parametric B-Rep solids
     via the 10-stage Agentic Pipeline and OpenCASCADE self-repair loop.
     """
-    return await generation_service.execute_pipeline(req)
+    return await generation_service.execute_pipeline(req, include_glb_base64=include_glb_base64)
 
 
 @router.post("/clarify", response_model=ClarificationResponse)

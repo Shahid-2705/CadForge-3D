@@ -35,6 +35,7 @@ result = cq.Workplane("XY").box(width, width, width)
     assert data["success"] is True
     assert data["metrics"]["is_watertight"] is True
     assert len(data["parameters"]) >= 1
+    assert data["glb_base64"].startswith("data:model/gltf-binary;base64,")
 
 
 def test_compile_with_overrides():
@@ -42,11 +43,19 @@ def test_compile_with_overrides():
 width = 20.0
 result = cq.Workplane("XY").box(width, width, width)
 """
-    res = client.post("/api/compile", json={"code": code, "overrides": {"width": 40.0}})
+    res = client.post(
+        "/api/compile",
+        params={"include_glb_base64": False},
+        json={"code": code, "overrides": {"width": 40.0}},
+    )
     assert res.status_code == 200
     data = res.json()
     assert data["success"] is True
     assert data["metrics"]["bounding_box"]["xlen"] == 40.0
+    assert data["glb_base64"] is None
+    preview = client.get("/api/download", params={"path": data["glb_url"]})
+    assert preview.status_code == 200
+    assert preview.content.startswith(b"glTF")
 
 
 def test_generate_endpoint_offline_synthesis():

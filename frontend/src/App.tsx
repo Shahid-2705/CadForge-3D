@@ -1,668 +1,279 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Box, CircleAlert, CodeXml, PanelLeftClose, ScanLine, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { cadApi } from './api/cadApi';
-import {
-  CADMetrics,
-  ClarifyQuestion,
-  DesignSpecification,
-  FeatureItem,
-  FeaturePlan,
-  GenerationStep,
-  HardwareStatus,
-  ModelInfo,
-  ParameterSlider,
-  PresetModel,
-  ValidationReport,
-} from './types/cad';
-import { PromptPanel } from './components/PromptPanel';
-import { Viewport3D, BgThemeKey } from './components/Viewport3D';
+import { PromptPanel, modelId } from './components/PromptPanel';
+import { Viewport3D } from './components/Viewport3D';
 import { ParametricSliders } from './components/ParametricSliders';
-import { CodeEditorPane } from './components/CodeEditorPane';
 import { EngineeringPanel } from './components/EngineeringPanel';
-import { TelemetryBar } from './components/TelemetryBar';
-import {
-  Box,
-  Cpu,
-  HardDrive,
-  ShieldCheck,
-  Layers,
-  Sliders,
-  Terminal,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
-  ChevronDown,
-  Sparkles,
-  Zap,
-  FolderDown,
-  HelpCircle,
-  FileCode,
-  Download,
-} from 'lucide-react';
+import { ExportMenu, TelemetryBar } from './components/TelemetryBar';
+import { ClarifyQuestion, CompileResult, GenerateResult, ModelInfo, PresetModel } from './types/cad';
+import impellerCode from './examples/impeller.py?raw';
+import impellerData from './examples/impeller.json';
+
+const CodeEditorPane = lazy(() =>
+  import('./components/CodeEditorPane').then(({ CodeEditorPane }) => ({ default: CodeEditorPane }))
+);
+const starter: CompileResult = { ...impellerData, code: impellerCode };
+const impeller = {
+  title: 'Centrifugal impeller', category: 'Fluid mechanics', code: impellerCode,
+  description: 'Backward-swept impeller with a stepped hub',
+  prompt: 'Design a 120 mm centrifugal impeller with 12 swept blades, a 16 mm center bore and a total height of 38 mm.',
+};
+const modes = { Design: Box, Code: CodeXml, Inspect: ScanLine };
+type Mode = keyof typeof modes;
 
 export const App: React.FC = () => {
-  // Application State
-  const [prompt, setPrompt] = useState<string>('');
-  const [code, setCode] = useState<string>('');
-  const [parameters, setParameters] = useState<ParameterSlider[]>([]);
-  const [metrics, setMetrics] = useState<CADMetrics>({
-    bounding_box: { xlen: 0, ylen: 0, zlen: 0, xmin: 0, ymin: 0, zmin: 0, xmax: 0, ymax: 0, zmax: 0 },
-    volume_cm3: 0,
-    volume_mm3: 0,
-    surface_area_mm2: 0,
-    is_watertight: false,
-    face_count: 0,
-    edge_count: 0,
-  });
-
-  const [validation, setValidation] = useState<ValidationReport | undefined>();
-  const [specification, setSpecification] = useState<DesignSpecification | undefined>();
-  const [featurePlan, setFeaturePlan] = useState<FeaturePlan | undefined>();
-  const [featureTree, setFeatureTree] = useState<FeatureItem[]>([]);
-  const [history, setHistory] = useState<GenerationStep[]>([]);
-
-  const [stepUrl, setStepUrl] = useState<string | undefined>();
-  const [stlUrl, setStlUrl] = useState<string | undefined>();
-  const [glbUrl, setGlbUrl] = useState<string | undefined>();
-  const [glbBase64, setGlbBase64] = useState<string | undefined>();
-  const [dxf3dUrl, setDxf3dUrl] = useState<string | undefined>();
-  const [dwg3dUrl, setDwg3dUrl] = useState<string | undefined>();
-  const [dwg3dStatus, setDwg3dStatus] = useState<string | undefined>();
-  const [dxf2dUrl, setDxf2dUrl] = useState<string | undefined>();
-  const [dwg2dUrl, setDwg2dUrl] = useState<string | undefined>();
-  const [dwg2dStatus, setDwg2dStatus] = useState<string | undefined>();
-  const [dwgUrl, setDwgUrl] = useState<string | undefined>();
-  const [dxfUrl, setDxfUrl] = useState<string | undefined>();
-  const [pyUrl, setPyUrl] = useState<string | undefined>();
-
-  const [isCompiling, setIsCompiling] = useState<boolean>(false);
-  const [isGenerating, setIsGenerating] = useState<boolean>(false);
-  const [generationStage, setGenerationStage] = useState<string>('Ready');
-  const [executionMs, setExecutionMs] = useState<number>(0);
-  const [attempts, setAttempts] = useState<number>(1);
-  const [error, setError] = useState<string | undefined>();
-  const [errorLine, setErrorLine] = useState<number | undefined>();
-  const [aiThought, setAiThought] = useState<string | undefined>();
-  const [referenceImage, setReferenceImage] = useState<string | undefined>();
-
-  // Current Active Design Title
-  const [designTitle, setDesignTitle] = useState<string>('BBB-on-Chip (Two-Layer Mixed Port)');
-
-  // Hardware and Models
-  const [hardware, setHardware] = useState<HardwareStatus | undefined>();
+  const [prompt, setPrompt] = useState(impeller.prompt);
+  const [code, setCode] = useState(impellerCode);
+  const [result, setResult] = useState(starter);
+  const [generation, setGeneration] = useState<GenerateResult>();
+  const [designTitle, setDesignTitle] = useState(impeller.title);
+  const [designRevision, setDesignRevision] = useState(0);
+  const [stage, setStage] = useState('');
+  const [error, setError] = useState('');
+  const [errorLine, setErrorLine] = useState<number>();
+  const [presets, setPresets] = useState<Record<string, PresetModel>>({ impeller });
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [selectedBackend, setSelectedBackend] = useState<string>('ollama');
-  const [selectedModel, setSelectedModel] = useState<string>('qwen2.5-coder:7b');
-  const [tokensPerSec, setTokensPerSec] = useState<number | undefined>();
+  const [modelKey, setModelKey] = useState('ollama/qwen2.5:7b-instruct');
+  const [connection, setConnection] = useState<'connecting' | 'online' | 'offline'>('connecting');
+  const [questions, setQuestions] = useState<ClarifyQuestion[]>([]);
+  const [answers, setAnswers] = useState<Record<string, string | number>>({});
+  const [showPanel, setShowPanel] = useState(() => window.innerWidth >= 760);
+  const [mode, setMode] = useState<Mode>('Design');
+  const [parametersOpen, setParametersOpen] = useState(false);
+  const working = useRef(false);
 
-  // Presets and Clarifications
-  const [presets, setPresets] = useState<Record<string, PresetModel>>({});
-  const [clarificationQuestions, setClarificationQuestions] = useState<ClarifyQuestion[]>([]);
-  const [clarificationAnswers, setClarificationAnswers] = useState<Record<string, any>>({});
-
-  // Layout Controls
-  const [showLeftSidebar, setShowLeftSidebar] = useState<boolean>(true);
-  const [showRightSidebar, setShowRightSidebar] = useState<boolean>(true);
-  const [showHeroBanner, setShowHeroBanner] = useState<boolean>(false);
-  const [rightTab, setRightTab] = useState<'both' | 'sliders' | 'code' | 'engineering'>('both');
-  const [bgTheme, setBgTheme] = useState<BgThemeKey>('studio');
-
-  // Load presets, models, and hardware on startup
   useEffect(() => {
-    cadApi.getPresets().then((data) => {
-      setPresets(data);
-      // Automatically load the reference BBB chip on startup
-      if (data && data.bbb_chip_two_layer) {
-        loadPreset('bbb_chip_two_layer', data.bbb_chip_two_layer);
-      } else if (data && data.bbb_microfluidic) {
-        loadPreset('bbb_microfluidic', data.bbb_microfluidic);
-      } else if (data && data.spur_gear) {
-        loadPreset('spur_gear', data.spur_gear);
+    let active = true;
+    let modelRequestPending = false;
+    const refreshModels = async () => {
+      if (document.hidden || modelRequestPending) return;
+      modelRequestPending = true;
+      try {
+        const data = (await cadApi.getModels()).filter((model) => model.is_online);
+        if (active) {
+          setModels(data);
+          setConnection('online');
+          setModelKey((current) => data.some((model) => modelId(model) === current) ? current : '');
+        }
+      } catch {
+        if (active) setConnection('offline');
+      } finally {
+        modelRequestPending = false;
       }
-    });
-
-    cadApi.getHardware().then(setHardware).catch(() => {});
-    cadApi.getModels().then(setModels).catch(() => {});
-
-    const timer = setInterval(() => {
-      cadApi.getHardware().then(setHardware).catch(() => {});
-    }, 4000);
-    return () => clearInterval(timer);
+    };
+    refreshModels();
+    const timer = window.setInterval(refreshModels, 15000);
+    document.addEventListener('visibilitychange', refreshModels);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshModels);
+    };
   }, []);
 
-  const loadPreset = async (key: string, presetItem: PresetModel) => {
-    setDesignTitle(presetItem.title);
-    setPrompt(presetItem.prompt);
-    setCode(presetItem.code);
-    setIsCompiling(true);
-    setError(undefined);
+  useEffect(() => {
+    if (connection !== 'online') return;
+    let active = true;
+    cadApi.getPresets().then((data) => {
+        if (active) setPresets({ impeller, ...data });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [connection]);
+
+  const changePrompt = (value: string) => {
+    setPrompt(value);
+    setQuestions([]);
+    setAnswers({});
+  };
+
+  const run = async (label: string, work: () => Promise<void>) => {
+    if (working.current) return;
+    working.current = true;
+    setStage(label);
+    setError('');
     setErrorLine(undefined);
-
     try {
-      const res = await cadApi.compile(presetItem.code);
-      if (res.success) {
-        setParameters(res.parameters);
-        setMetrics(res.metrics);
-        setValidation(res.validation);
-        if (res.feature_tree && res.feature_tree.length > 0) {
-          setFeatureTree(res.feature_tree);
-        }
-        setStepUrl(res.step_url);
-        setStlUrl(res.stl_url);
-        setGlbUrl(res.glb_url);
-        setGlbBase64(res.glb_base64);
-        setDxf3dUrl(res.dxf_3d_url);
-        setDwg3dUrl(res.dwg_3d_url);
-        setDwg3dStatus(res.dwg_3d_status);
-        setDxf2dUrl(res.dxf_2d_url);
-        setDwg2dUrl(res.dwg_2d_url);
-        setDwg2dStatus(res.dwg_2d_status);
-        setDwgUrl(res.dwg_url);
-        setDxfUrl(res.dxf_url);
-        setPyUrl(res.py_url);
-        setExecutionMs(res.execution_ms);
-      } else {
-        setError(res.traceback || res.error_type);
-        setErrorLine(res.line_number);
-      }
-    } catch (err: any) {
-      setError(err.message);
+      await work();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'The workspace request failed.');
     } finally {
-      setIsCompiling(false);
+      working.current = false;
+      setStage('');
     }
   };
 
-  const handleSelectPreset = (key: string) => {
-    if (presets[key]) {
-      loadPreset(key, presets[key]);
+  const acceptResult = (next: CompileResult) => {
+    if (!next.success) {
+      setError(next.traceback || next.error_type || 'OpenCASCADE could not build this solid.');
+      setErrorLine(next.line_number);
+      return false;
     }
+    setResult(next);
+    setCode(next.code);
+    return true;
   };
 
-  // Re-compile from code editor
-  const handleRecompile = async () => {
-    setIsCompiling(true);
-    setError(undefined);
-    setErrorLine(undefined);
-
-    try {
-      const res = await cadApi.compile(code);
-      if (res.success) {
-        setParameters(res.parameters);
-        setMetrics(res.metrics);
-        setValidation(res.validation);
-        if (res.feature_tree && res.feature_tree.length > 0) {
-          setFeatureTree(res.feature_tree);
-        }
-        setStepUrl(res.step_url);
-        setStlUrl(res.stl_url);
-        setGlbUrl(res.glb_url);
-        setGlbBase64(res.glb_base64);
-        setDxf3dUrl(res.dxf_3d_url);
-        setDwg3dUrl(res.dwg_3d_url);
-        setDwg3dStatus(res.dwg_3d_status);
-        setDxf2dUrl(res.dxf_2d_url);
-        setDwg2dUrl(res.dwg_2d_url);
-        setDwg2dStatus(res.dwg_2d_status);
-        setDwgUrl(res.dwg_url);
-        setDxfUrl(res.dxf_url);
-        setPyUrl(res.py_url);
-        setExecutionMs(res.execution_ms);
-      } else {
-        setError(res.traceback || res.error_type);
-        setErrorLine(res.line_number);
-      }
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setIsCompiling(false);
-    }
+  const loadPreset = (key: string) => {
+    const preset = presets[key];
+    if (!preset) return;
+    void run('Building example', async () => {
+      if (!acceptResult(key === 'impeller' ? starter : await cadApi.compile(preset.code))) return;
+      setDesignTitle(preset.title);
+      changePrompt(preset.prompt);
+      setGeneration(undefined);
+      setDesignRevision((revision) => revision + 1);
+      if (window.innerWidth < 760) setShowPanel(false);
+    });
   };
 
-  // Live slider change (<200ms recompile)
-  const handleParamChange = async (overrides: Record<string, number>) => {
-    setIsCompiling(true);
-    try {
-      const res = await cadApi.compile(code, overrides);
-      if (res.success) {
-        setCode(res.code);
-        setParameters(res.parameters);
-        setMetrics(res.metrics);
-        setValidation(res.validation);
-        if (res.feature_tree && res.feature_tree.length > 0) {
-          setFeatureTree(res.feature_tree);
-        }
-        setStepUrl(res.step_url);
-        setStlUrl(res.stl_url);
-        setGlbUrl(res.glb_url);
-        setGlbBase64(res.glb_base64);
-        setDxf3dUrl(res.dxf_3d_url);
-        setDwg3dUrl(res.dwg_3d_url);
-        setDwg3dStatus(res.dwg_3d_status);
-        setDxf2dUrl(res.dxf_2d_url);
-        setDwg2dUrl(res.dwg_2d_url);
-        setDwg2dStatus(res.dwg_2d_status);
-        setDwgUrl(res.dwg_url);
-        setDxfUrl(res.dxf_url);
-        setPyUrl(res.py_url);
-        setExecutionMs(res.execution_ms);
-        setError(undefined);
-        setErrorLine(undefined);
-      }
-    } catch (err: any) {
-      console.error('Slider update error:', err);
-    } finally {
-      setIsCompiling(false);
-    }
+  const generate = async (confirmedAnswers?: Record<string, string | number>) => {
+    setQuestions([]);
+    setAnswers({});
+    setStage('Generating solid');
+    const model = models.find((item) => modelId(item) === modelKey);
+    const response = await cadApi.generate(prompt.trim(), true, confirmedAnswers, undefined, model?.backend, model?.name);
+    if (!acceptResult(response)) return;
+    setGeneration(response);
+    setDesignTitle(response.specification?.part_name || 'Generated design');
+    setDesignRevision((revision) => revision + 1);
+    if (window.innerWidth < 760) setShowPanel(false);
   };
 
-  // Generate model
-  const handleGenerate = async (proactiveCheck: boolean) => {
+  const handleGenerate = (audit: boolean) => {
     if (!prompt.trim()) return;
-
-    if (proactiveCheck) {
-      try {
-        const audit = await cadApi.clarify(prompt);
-        if (audit.needs_clarification && audit.questions.length > 0) {
-          setClarificationQuestions(audit.questions);
-          const initialAnswers: Record<string, any> = {};
-          audit.questions.forEach((q) => {
-            initialAnswers[q.id] = q.default_value;
-          });
-          setClarificationAnswers(initialAnswers);
+    void run(audit ? 'Checking dimensions' : 'Generating solid', async () => {
+      if (audit) {
+        const clarification = await cadApi.clarify(prompt.trim());
+        if (clarification.needs_clarification && clarification.questions.length) {
+          setQuestions(clarification.questions);
+          setAnswers(Object.fromEntries(clarification.questions.map((question) => [question.id, question.default_value])));
           return;
         }
-      } catch (err) {
-        console.warn('Audit failed, proceeding:', err);
       }
-    }
-
-    runGeneration();
+      await generate();
+    });
   };
 
-  const runGeneration = async () => {
-    setIsGenerating(true);
-    setIsCompiling(true);
-    setError(undefined);
-    setErrorLine(undefined);
-    setClarificationQuestions([]);
-    setGenerationStage('Extracting geometric features...');
+  const compile = (overrides?: Record<string, number>) => {
+    if (!code.trim()) return;
+    void run(overrides ? 'Applying dimensions' : 'Running CadQuery', async () => {
+      if (acceptResult(await cadApi.compile(code, overrides)) && window.innerWidth < 760) setShowPanel(false);
+    });
+  };
 
-    try {
-      setGenerationStage('Synthesizing parametric B-Rep solid...');
-      const res = await cadApi.generate(
-        prompt,
-        true,
-        clarificationAnswers,
-        referenceImage,
-        selectedBackend,
-        selectedModel
-      );
+  const busy = Boolean(stage);
+  const openMode = (next: Mode) => {
+    setMode(next);
+    setShowPanel(true);
+  };
 
-      setGenerationStage('Validating OpenCASCADE topology...');
-      if (res.success) {
-        setCode(res.code);
-        setParameters(res.parameters);
-        setMetrics(res.metrics);
-        setValidation(res.validation);
-        setSpecification(res.specification);
-        setFeaturePlan(res.feature_plan);
-        setFeatureTree(res.feature_tree || []);
-        setHistory(res.history || []);
-        setStepUrl(res.step_url);
-        setStlUrl(res.stl_url);
-        setGlbUrl(res.glb_url);
-        setGlbBase64(res.glb_base64);
-        setDxf3dUrl(res.dxf_3d_url);
-        setDwg3dUrl(res.dwg_3d_url);
-        setDwg3dStatus(res.dwg_3d_status);
-        setDxf2dUrl(res.dxf_2d_url);
-        setDwg2dUrl(res.dwg_2d_url);
-        setDwg2dStatus(res.dwg_2d_status);
-        setDwgUrl(res.dwg_url);
-        setDxfUrl(res.dxf_url);
-        setPyUrl(res.py_url);
-        setExecutionMs(res.execution_ms);
-        setAttempts(res.attempts);
-        setAiThought(res.thought);
-        setTokensPerSec(res.tokens_per_second);
-        if (res.specification?.part_name) {
-          setDesignTitle(res.specification.part_name);
-        }
-      } else {
-        setError(res.traceback || res.error_type);
-        setHistory(res.history || []);
+  const editParameter = (name: string) => {
+    openMode('Design');
+    setParametersOpen(true);
+    requestAnimationFrame(() => document.getElementById(`parameter-${name}`)?.focus());
+  };
+
+  const exportStarter = (format: keyof CompileResult) => {
+    void run('Preparing export', async () => {
+      const compiled = await cadApi.compile(starter.code);
+      if (!compiled.success) {
+        setError(compiled.traceback || 'Could not prepare this file.');
+        return;
       }
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setIsGenerating(false);
-      setIsCompiling(false);
-      setGenerationStage('Ready');
-    }
+      setResult(compiled);
+      const path = compiled[format];
+      if (typeof path !== 'string') {
+        setError('The requested format is unavailable for this model.');
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = cadApi.getDownloadUrl(path);
+      link.download = '';
+      link.click();
+    });
   };
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-[#F7F8FC] text-[#263750] overflow-hidden font-sans">
-      {/* Studio Header Bar */}
-      <header className="h-14 border-b border-[#DFE5EF] bg-white px-4 flex items-center justify-between z-30 shadow-subtle shrink-0">
-        {/* Left: Brand Identity & Active Design Badge */}
-        <div className="flex items-center gap-3">
-          {/* CadForge-3D Wordmark */}
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#356AE6] to-[#163A75] flex items-center justify-center shadow-md shadow-[#356AE6]/20">
-              <Box className="w-5 h-5 text-white stroke-[2.2]" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-display font-bold text-base tracking-tight text-[#163A75]">
-                  CadForge-3D
-                </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#EAF1FF] text-[#356AE6] border border-[#356AE6]/30 font-semibold">
-                  Studio 2.5
-                </span>
-              </div>
-              <p className="text-[10px] text-[#718096] -mt-0.5 font-medium">
-                AI Computational Parametric CAD
-              </p>
-            </div>
-          </div>
-
-          <div className="h-5 w-[1px] bg-[#DFE5EF] mx-1 hidden sm:block" />
-
-          {/* Active Model Pill */}
-          <div className="hidden md:flex items-center gap-2 px-3 py-1 rounded-xl bg-[#F7F8FC] border border-[#DFE5EF]">
-            <span className="w-2 h-2 rounded-full bg-[#20A69A]"></span>
-            <span className="text-xs font-semibold text-[#163A75] max-w-[240px] truncate">
-              {designTitle}
-            </span>
-          </div>
+    <div className="studio-shell">
+      <header className="studio-header">
+        <div className="studio-brand">
+          <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
+          CadForge
         </div>
-
-        {/* Center: Hero Showcase Toggle Pill */}
-        <div className="hidden lg:flex items-center gap-2">
-          <button
-            onClick={() => setShowHeroBanner(!showHeroBanner)}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold transition-all ${
-              showHeroBanner
-                ? 'bg-[#356AE6] text-white shadow-sm'
-                : 'bg-[#F7F8FC] text-[#718096] hover:text-[#163A75] border border-[#DFE5EF]'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Showcase Manifesto</span>
-          </button>
-        </div>
-
-        {/* Right: Hardware Profile & View Modes */}
-        <div className="flex items-center gap-3">
-          {/* Real RTX Hardware Pill */}
-          {hardware && (
-            <div className="hidden xl:flex items-center gap-2 text-xs font-mono px-3 py-1 rounded-xl bg-[#F7F8FC] border border-[#DFE5EF] text-[#718096]">
-              <HardDrive className="w-3.5 h-3.5 text-[#20A69A]" />
-              <span className="font-semibold text-[#163A75]">RTX 5060</span>
-              <span className="text-[#DFE5EF]">|</span>
-              <span>{hardware.used_vram_gb.toFixed(1)} / {hardware.total_vram_gb.toFixed(1)} GB VRAM</span>
-            </div>
-          )}
-
-          {/* Background Lighting Pill */}
-          <div className="flex items-center bg-[#F7F8FC] rounded-xl p-0.5 border border-[#DFE5EF] text-xs">
-            <button
-              onClick={() => setBgTheme('studio')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                bgTheme === 'studio'
-                  ? 'bg-white text-[#163A75] font-bold shadow-sm'
-                  : 'text-[#718096] hover:text-[#163A75]'
-              }`}
-              title="Studio Soft Blue Light"
-            >
-              Studio
-            </button>
-            <button
-              onClick={() => setBgTheme('clean')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                bgTheme === 'clean'
-                  ? 'bg-white text-[#163A75] font-bold shadow-sm'
-                  : 'text-[#718096] hover:text-[#163A75]'
-              }`}
-              title="Clean White Light"
-            >
-              White
-            </button>
-            <button
-              onClick={() => setBgTheme('warm')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                bgTheme === 'warm'
-                  ? 'bg-white text-[#163A75] font-bold shadow-sm'
-                  : 'text-[#718096] hover:text-[#163A75]'
-              }`}
-              title="Warm Linen Light"
-            >
-              Warm
-            </button>
-          </div>
-
-          {/* Right Pane View Switcher */}
-          <div className="flex items-center bg-[#F7F8FC] rounded-xl p-0.5 border border-[#DFE5EF] text-xs">
-            <button
-              onClick={() => setRightTab('both')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                rightTab === 'both' ? 'bg-[#356AE6] text-white font-bold shadow-sm' : 'text-[#718096] hover:text-[#163A75]'
-              }`}
-            >
-              Split
-            </button>
-            <button
-              onClick={() => setRightTab('sliders')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                rightTab === 'sliders' ? 'bg-[#356AE6] text-white font-bold shadow-sm' : 'text-[#718096] hover:text-[#163A75]'
-              }`}
-            >
-              Sliders
-            </button>
-            <button
-              onClick={() => setRightTab('code')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                rightTab === 'code' ? 'bg-[#356AE6] text-white font-bold shadow-sm' : 'text-[#718096] hover:text-[#163A75]'
-              }`}
-            >
-              Code
-            </button>
-            <button
-              onClick={() => setRightTab('engineering')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1 ${
-                rightTab === 'engineering' ? 'bg-[#356AE6] text-white font-bold shadow-sm' : 'text-[#718096] hover:text-[#163A75]'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-[#20A69A]" />
-              <span>Audit</span>
-            </button>
-          </div>
-
-          {/* Toggle Sidebar buttons */}
-          <div className="flex items-center gap-1 border-l border-[#DFE5EF] pl-2">
-            <button
-              onClick={() => setShowLeftSidebar(!showLeftSidebar)}
-              className={`p-1.5 rounded-lg border transition ${
-                showLeftSidebar
-                  ? 'bg-white border-[#DFE5EF] text-[#163A75]'
-                  : 'bg-[#F7F8FC] border-[#DFE5EF] text-[#718096]'
-              }`}
-              title="Toggle Left AI Assistant"
-            >
-              {showLeftSidebar ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
-            </button>
-
-            <button
-              onClick={() => setShowRightSidebar(!showRightSidebar)}
-              className={`p-1.5 rounded-lg border transition ${
-                showRightSidebar
-                  ? 'bg-white border-[#DFE5EF] text-[#163A75]'
-                  : 'bg-[#F7F8FC] border-[#DFE5EF] text-[#718096]'
-              }`}
-              title="Toggle Right Parametric / Code Drawer"
-            >
-              {showRightSidebar ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
-            </button>
-          </div>
+        <nav className="studio-modes" aria-label="Workspace">
+          {(Object.keys(modes) as Mode[]).map((name) => {
+            const Icon = modes[name];
+            return <button key={name} aria-pressed={mode === name} onClick={() => openMode(name)}>
+              <Icon size={17} />{name}
+            </button>;
+          })}
+        </nav>
+        <div className="studio-actions">
+          <span className="studio-connection" role="status">
+            <i data-state={connection} /> {connection === 'online' ? 'Kernel online' : connection === 'offline' ? 'Disconnected' : 'Connecting'}
+          </span>
+          <ExportMenu result={result} prepare={result === starter ? exportStarter : undefined} busy={busy} />
         </div>
       </header>
 
-      {/* Hero Showcase Banner (Collapsible Awwwards-inspired Storytelling) */}
-      {showHeroBanner && (
-        <div className="bg-gradient-to-r from-[#EAF1FF] via-[#F7F8FC] to-white border-b border-[#DFE5EF] px-8 py-5 flex items-center justify-between shrink-0 transition-all">
-          <div className="space-y-1 max-w-3xl">
-            <div className="inline-flex items-center gap-2 px-3 py-0.5 rounded-full bg-white border border-[#DFE5EF] text-[11px] font-mono text-[#356AE6] font-semibold">
-              <span>Show, Don't Tell — Next-Gen CAD</span>
-            </div>
-            <h2 className="font-display font-bold text-2xl text-[#163A75] tracking-tight">
-              From Engineering Ideas to Editable 3D Reality.
-            </h2>
-            <p className="text-xs text-[#718096] leading-relaxed max-w-2xl">
-              Generate, validate, edit, and export parametric CAD models using AI-powered engineering. 
-              Native OpenCASCADE B-Rep solid synthesis, real microfluidic chamber geometry, and verified AutoCAD DXF/DWG/STEP exports.
-            </p>
+      <main className="studio-workbench" data-mode={mode} data-panel={showPanel}>
+        <aside className="studio-panel" hidden={!showPanel} aria-label="Workspace panel">
+          <div className="panel-head">
+            {mode === 'Design' ? (
+              <div className="panel-tabs">
+                <button aria-pressed={!parametersOpen} onClick={() => setParametersOpen(false)}><Sparkles size={16} />Create</button>
+                <button aria-pressed={parametersOpen} onClick={() => setParametersOpen(true)}><SlidersHorizontal size={16} />Parameters</button>
+              </div>
+            ) : <h2>{mode === 'Code' ? 'CadQuery editor' : 'Model inspector'}</h2>}
+            <button className="icon" title="Collapse panel" aria-label="Collapse panel" onClick={() => setShowPanel(false)}><PanelLeftClose size={18} /></button>
           </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => handleSelectPreset('bbb_chip_two_layer')}
-              className="px-4 py-2 rounded-xl bg-[#163A75] text-white text-xs font-semibold shadow-card hover:bg-[#0F2852] transition"
-            >
-              Load Reference BBB Chip
-            </button>
-            <button
-              onClick={() => setShowHeroBanner(false)}
-              className="px-3 py-2 rounded-xl bg-white border border-[#DFE5EF] text-xs font-semibold text-[#718096] hover:text-[#163A75] transition"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 3-Pane Main Workbench */}
-      <div className="flex-1 flex overflow-hidden min-h-0">
-        {/* Left Pane: AI Copilot & Presets (350px) */}
-        {showLeftSidebar && (
-          <div className="w-80 lg:w-[350px] shrink-0 h-full border-r border-[#DFE5EF] transition-all">
+          <div className="panel-body" hidden={mode !== 'Design' || parametersOpen}>
             <PromptPanel
-              prompt={prompt}
-              setPrompt={setPrompt}
-              onGenerate={handleGenerate}
-              isGenerating={isGenerating}
-              generationStage={generationStage}
-              presets={presets}
-              onSelectPreset={handleSelectPreset}
-              clarificationQuestions={clarificationQuestions}
-              clarificationAnswers={clarificationAnswers}
-              onAnswerClarification={(id, val) =>
-                setClarificationAnswers((prev) => ({ ...prev, [id]: val }))
-              }
-              onSubmitClarified={runGeneration}
-              aiThought={aiThought}
-              referenceImage={referenceImage}
-              setReferenceImage={setReferenceImage}
-              models={models}
-              selectedModel={selectedModel}
-              setSelectedModel={setSelectedModel}
-              selectedBackend={selectedBackend}
-              setSelectedBackend={setSelectedBackend}
+              prompt={prompt} setPrompt={changePrompt}
+              onGenerate={handleGenerate} busy={busy} generationStage={stage}
+              presets={presets} onSelectPreset={loadPreset}
+              clarificationQuestions={questions} clarificationAnswers={answers}
+              onAnswerClarification={(id, value) => setAnswers((previous) => ({ ...previous, [id]: value }))}
+              onSubmitClarified={() => void run('Generating solid', () => generate(answers))}
+              models={models} modelKey={modelKey} setModelKey={setModelKey}
             />
           </div>
-        )}
-
-        {/* Center Pane: Interactive 3D CAD Viewport ("Show, Don't Tell" Centerpiece) */}
-        <div className="flex-1 h-full min-w-0 relative">
+          <div className="panel-body" hidden={mode !== 'Design' || !parametersOpen}>
+            <ParametricSliders key={designRevision} parameters={result.parameters} onParamChange={compile} isCompiling={busy} />
+          </div>
+          {mode === 'Code' && (
+            <div className="panel-body editor">
+              <Suspense fallback={<p className="p-4 text-sm">Loading editor…</p>}>
+                <CodeEditorPane code={code} onChange={setCode} onRecompile={() => compile()} isCompiling={busy} error={error} errorLine={errorLine} />
+              </Suspense>
+            </div>
+          )}
+          {mode === 'Inspect' && (
+            <div className="panel-body inspection">
+              <EngineeringPanel specification={generation?.specification} featurePlan={generation?.feature_plan}
+                featureTree={result.feature_tree ?? []} validation={result.validation}
+                history={generation?.history ?? []} attempts={generation?.attempts ?? 1} />
+            </div>
+          )}
+        </aside>
+        <section className="studio-view" aria-label="3D workspace">
           <Viewport3D
-            glbBase64={glbBase64}
-            glbUrl={glbUrl}
-            isCompiling={isCompiling}
-            bgTheme={bgTheme}
-            onThemeChange={setBgTheme}
+            source={result.code === impellerCode ? '/impeller.glb' : result.glb_url ? cadApi.getDownloadUrl(result.glb_url) : result.glb_base64}
+            busyLabel={stage}
+            onEdit={editParameter}
+            onExpand={showPanel ? undefined : () => setShowPanel(true)}
           />
-        </div>
-
-        {/* Right Pane: Parametric Sliders, Monaco Code Editor, & Engineering Panel (430px) */}
-        {showRightSidebar && (
-          <div className="w-96 lg:w-[430px] shrink-0 h-full border-l border-[#DFE5EF] flex flex-col bg-white transition-all shadow-subtle">
-            {rightTab === 'both' ? (
-              <>
-                {/* Sliders on top half */}
-                <div className="h-1/2 border-b border-[#DFE5EF] overflow-hidden flex flex-col">
-                  <ParametricSliders
-                    parameters={parameters}
-                    onParamChange={handleParamChange}
-                    isCompiling={isCompiling}
-                  />
-                </div>
-
-                {/* Monaco Code on bottom half */}
-                <div className="h-1/2 overflow-hidden flex flex-col">
-                  <CodeEditorPane
-                    code={code}
-                    onChange={setCode}
-                    onRecompile={handleRecompile}
-                    isCompiling={isCompiling}
-                    error={error}
-                    errorLine={errorLine}
-                  />
-                </div>
-              </>
-            ) : rightTab === 'sliders' ? (
-              <ParametricSliders
-                parameters={parameters}
-                onParamChange={handleParamChange}
-                isCompiling={isCompiling}
-              />
-            ) : rightTab === 'code' ? (
-              <CodeEditorPane
-                code={code}
-                onChange={setCode}
-                onRecompile={handleRecompile}
-                isCompiling={isCompiling}
-                error={error}
-                errorLine={errorLine}
-              />
-            ) : (
-              <EngineeringPanel
-                specification={specification}
-                featurePlan={featurePlan}
-                featureTree={featureTree}
-                validation={validation}
-                history={history}
-                attempts={attempts}
-              />
-            )}
+          <TelemetryBar title={designTitle} result={result} generation={generation} />
+        </section>
+        {error && (
+          <div className="studio-error" role="alert">
+            <CircleAlert size={17} />
+            <details><summary>{error.split('\n')[0].slice(0, 150)}</summary><pre>{error}</pre></details>
+            <button aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button>
           </div>
         )}
-      </div>
-
-      {/* Bottom Telemetry & Multi-Format CAD Export Bar */}
-      <TelemetryBar
-        isValid={Boolean(validation?.is_valid || (metrics.is_watertight && !error))}
-        isCompiling={isCompiling}
-        attempts={attempts}
-        executionMs={executionMs}
-        metrics={metrics}
-        validation={validation}
-        hardware={hardware}
-        inferenceBackend={selectedBackend}
-        tokensPerSec={tokensPerSec}
-        stepUrl={stepUrl}
-        stlUrl={stlUrl}
-        glbUrl={glbUrl}
-        dxf3dUrl={dxf3dUrl}
-        dwg3dUrl={dwg3dUrl}
-        dwg3dStatus={dwg3dStatus}
-        dxf2dUrl={dxf2dUrl}
-        dwg2dUrl={dwg2dUrl}
-        dwg2dStatus={dwg2dStatus}
-        dwgUrl={dwgUrl}
-        dxfUrl={dxfUrl}
-        pyUrl={pyUrl}
-        code={code}
-      />
+      </main>
     </div>
   );
 };

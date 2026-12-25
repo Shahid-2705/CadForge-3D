@@ -10,7 +10,7 @@ import {
 } from '../types/cad';
 
 const api = axios.create({
-  baseURL: 'http://127.0.0.1:8000/api',
+  baseURL: '/api',
   headers: {
     'Content-Type': 'application/json',
   },
@@ -37,7 +37,7 @@ export const cadApi = {
     const res = await api.post<CompileResult>('/compile', {
       code,
       overrides,
-    });
+    }, { params: { include_glb_base64: false }, timeout: 90000 });
     return res.data;
   },
 
@@ -56,7 +56,7 @@ export const cadApi = {
       reference_image: referenceImage,
       preferred_backend: preferredBackend,
       preferred_model: preferredModel,
-    });
+    }, { params: { include_glb_base64: false }, timeout: 0 });
     return res.data;
   },
 
@@ -93,6 +93,6 @@ export const cadApi = {
   },
 
   getDownloadUrl(filePath: string): string {
-    return `http://127.0.0.1:8000/api/download?path=${encodeURIComponent(filePath)}`;
+    return `/api/download?path=${encodeURIComponent(filePath)}`;
   },
 };

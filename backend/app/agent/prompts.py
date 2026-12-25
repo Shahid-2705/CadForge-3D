@@ -24,47 +24,20 @@ Return your response strictly in JSON format matching this schema:
 }
 """
 
-COT_GENERATOR_SYSTEM_PROMPT = """You are an Principal Full-Stack CAD Kernel Engineer and AI Parametric Modeler.
-Your goal is to convert natural language 3D design prompts into production-grade Python CadQuery (OpenCASCADE) scripts.
-
-CRITICAL CADQUERY & GEOMETRIC RULES:
-1. OUTPUT FORMAT:
-   Always structure your response strictly with:
-   <think>
-   - Step 1: Geometric decomposition into coordinate planes (XY, YZ, or XZ).
-   - Step 2: Base sketch and primary extrusion/revolution.
-   - Step 3: Feature additions, pockets, and boolean cuts.
-   - Step 4: Finishing touches (fillets/chamfers - always ensure radius < 0.45 * minimum edge length to prevent StdFail_NotDone).
-   </think>
-   <code>
-   import cadquery as cq
-   import math
-
-   # Top-level numeric parameters (MUST be declared as standalone numeric constants for UI sliders)
-   length = 60.0       # mm
-   width = 40.0        # mm
-   thickness = 6.0     # mm
-   hole_diameter = 8.0 # mm
-
-   # Construction
-   ...
-   result = ... # MUST assign the final cq.Workplane or cq.Assembly to 'result'
-   </code>
-
-2. PARAMETRIC REQUIREMENTS:
-   - Always place all key dimensions at the top of the script as numeric assignments (int or float).
-   - Add inline comments specifying units: `# mm`, `# deg`, or `# count`.
-   - Never hardcode dimensions directly in subsequent method calls when they can be referenced from top-level variables.
-
-3. ROBUSTNESS & OPENCASCADE KERNEL SAFETY:
-   - Always assign the final solid or assembly to a top-level variable named `result`.
-   - Never create zero-thickness walls or zero-volume solids.
-   - When cutting holes with `.cutThruAll()` or `.cutBlind()`, ensure workplanes and vectors point in the correct direction.
-   - Never apply fillets larger than the adjacent edge. Safe fillet radius rule: `fillet_radius <= 0.4 * min(part dimensions)`.
-   - Result solid must be manifold and watertight (`result.val().isValid() == True`).
+COT_GENERATOR_SYSTEM_PROMPT = """Write an executable Python CadQuery script for the requested part.
+Return only the complete script between <code> and </code>. Import cadquery as cq.
+Define dimensions as top-level numeric assignments with # mm, # deg, or # count comments.
+Use those parameters in feature operations. Follow explicit design dimensions over hints.
+Build only the requested features. Assign the final cq.Workplane or cq.Assembly to result.
+CadQuery primitives already produce solids. For a rectangular block, use
+result = cq.Workplane("XY").box(length, width, height) with no further operations.
+Use planar faces for workplanes. Keep requested fillets below 40% of the smallest adjoining dimension.
 """
 
+
 SELF_REPAIR_SYSTEM_PROMPT = """You are a Specialized OpenCASCADE / CadQuery Diagnostic & Self-Repair Agent ("Seek-CAD Engine").
+Repair the failing operation while preserving requested dimensions and features.
+Remove extraneous operations when the existing solid already satisfies the request.
 You are provided with:
 1. The user's original mechanical prompt
 2. The CadQuery script that failed execution
@@ -77,10 +50,7 @@ DIAGNOSTIC GUIDELINES FOR COMMON OPENCASCADE FAILURES:
 - Workplane Error: Selecting a face or direction that does not exist in the solid topology. Use robust selectors like `.faces(">Z")` or `.faces("<X")`.
 - Missing 'result': Ensure the final solid is assigned to `result = ...`.
 
-Output your corrected response strictly with:
-<think>
-Explanation of what caused the OpenCASCADE or Python failure and the precise geometric correction applied.
-</think>
+Return only the complete corrected script between <code> and </code> tags:
 <code>
 # Complete corrected CadQuery script
 import cadquery as cq

@@ -3,6 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from app.cad_kernel.sandbox_runner import execute_cad_script
 from app.services.generation_service import generation_service
@@ -27,7 +28,7 @@ async def export_step_file(req: ExportRequest):
     Preserves all assembly components as genuine 3D solids.
     In AutoCAD, import with 'IMPORT' command to obtain native 3DSOLID entities.
     """
-    path = _resolve_file_path(req, "step")
+    path = await _resolve_file_path(req, "step")
     if not path or not path.exists() or path.stat().st_size == 0:
         raise HTTPException(status_code=400, detail="STEP model generation failed or output file is empty.")
 
@@ -51,7 +52,7 @@ async def export_3d_dxf_file(req: ExportRequest):
     Components are partitioned into dedicated AutoCAD layers with standard ACI colors.
     Directly navigatable in AutoCAD via 3DORBIT and Shaded visual styles.
     """
-    path = _resolve_file_path(req, "dxf_3d")
+    path = await _resolve_file_path(req, "dxf_3d")
     if not path or not path.exists() or path.stat().st_size == 0:
         raise HTTPException(status_code=400, detail="3D DXF model generation failed or output file is empty.")
 
@@ -73,7 +74,7 @@ async def export_3d_dwg_file(req: ExportRequest):
     Generates and serves AutoCAD 3D DWG file (if ODA File Converter is installed)
     or falls back cleanly to the genuine AutoCAD 3D DXF model.
     """
-    path = _resolve_file_path(req, "dwg_3d")
+    path = await _resolve_file_path(req, "dwg_3d")
     if not path or not path.exists() or path.stat().st_size == 0:
         # Fallback to 3D DXF
         return await export_3d_dxf_file(req)
@@ -94,7 +95,7 @@ async def download_3d_dwg_get(design_id: Optional[str] = None):
 @router.post("/stl")
 async def export_stl_file(req: ExportRequest):
     """Generates and serves a binary STL mesh for CAM slicing and 3D printing."""
-    path = _resolve_file_path(req, "stl")
+    path = await _resolve_file_path(req, "stl")
     if not path or not path.exists() or path.stat().st_size == 0:
         raise HTTPException(status_code=400, detail="STL mesh generation failed or output file is empty.")
 
@@ -115,7 +116,7 @@ async def download_stl_get(design_id: Optional[str] = None):
 @router.post("/glb")
 async def export_glb_file(req: ExportRequest):
     """Generates and serves a binary glTF (GLB) with PBR materials for WebGL rendering."""
-    path = _resolve_file_path(req, "glb")
+    path = await _resolve_file_path(req, "glb")
     if not path or not path.exists() or path.stat().st_size == 0:
         raise HTTPException(status_code=400, detail="GLB model generation failed or output file is empty.")
 
@@ -142,7 +143,7 @@ async def export_2d_dxf_file(req: ExportRequest):
     Generates and serves an AutoCAD 2D multi-view engineering drawing (DXF).
     Includes Top view, Front elevation, Cross-section, Dimensions, BOM, and Title Block.
     """
-    path = _resolve_file_path(req, "dxf_2d")
+    path = await _resolve_file_path(req, "dxf_2d")
     if not path or not path.exists() or path.stat().st_size == 0:
         raise HTTPException(status_code=400, detail="2D DXF engineering drawing generation failed.")
 
@@ -164,7 +165,7 @@ async def export_2d_dwg_file(req: ExportRequest):
     Generates and serves AutoCAD 2D DWG drawing (if ODA installed)
     or falls back to the genuine AutoCAD 2D DXF drawing sheet.
     """
-    path = _resolve_file_path(req, "dwg_2d")
+    path = await _resolve_file_path(req, "dwg_2d")
     if not path or not path.exists() or path.stat().st_size == 0:
         return await export_2d_dxf_file(req)
 
@@ -209,7 +210,7 @@ async def download_dwg_default(design_id: Optional[str] = None):
 @router.post("/py")
 async def export_py_file(req: ExportRequest):
     """Generates and serves the executable Python CadQuery script."""
-    path = _resolve_file_path(req, "py")
+    path = await _resolve_file_path(req, "py")
     if not path or not path.exists() or path.stat().st_size == 0:
         fallback = Path("d:/cad/exports/bbb_on_chip_script.py")
         if fallback.exists():
@@ -233,7 +234,7 @@ async def download_py_get(design_id: Optional[str] = None):
 # HELPER: PATH RESOLUTION
 # =========================================================================
 
-def _resolve_file_path(req: ExportRequest, target: str) -> Optional[Path]:
+async def _resolve_file_path(req: ExportRequest, target: str) -> Optional[Path]:
     """Helper to resolve export path from design_id or on-the-fly code compilation."""
     attr_map = {
         "step": "step_url",
@@ -260,7 +261,7 @@ def _resolve_file_path(req: ExportRequest, target: str) -> Optional[Path]:
 
     # 2. Check code compilation
     if req.code:
-        comp_res = execute_cad_script(req.code)
+        comp_res = await run_in_threadpool(execute_cad_script, req.code, include_glb_base64=False)
         if comp_res.success:
             url = getattr(comp_res, attr_name, None)
             if url:

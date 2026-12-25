@@ -1,9 +1,10 @@
 import logging
-import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.agent.prompts import COT_GENERATOR_SYSTEM_PROMPT
 from app.cad_kernel.feature_engine import feature_engine
+from app.config import settings
 from app.llm.model_router import model_router
 from app.schemas import DesignSpecification, FeaturePlan
 
@@ -25,24 +26,24 @@ class CadGenerator:
         Generates production-grade, executable Python CadQuery code.
         Uses online LLM if available, falling back seamlessly to UniversalFeatureEngine.
         """
-        is_llm_available = await model_router.is_any_llm_available()
-
-        if is_llm_available:
+        if (preferred_backend or settings.default_inference_backend) != "offline":
             try:
-                system_prompt = COT_GENERATOR_SYSTEM_PROMPT + (
-                    f"\n\nEngineering Specification:\n{spec.model_dump_json(indent=2)}\n\n"
-                    f"Feature Plan:\n{plan.model_dump_json(indent=2)}"
+                dimensions = ", ".join(f"{name}={value:g}" for name, value in spec.dimensions.items())
+                operations = ", ".join(dict.fromkeys(feature.type for feature in plan.features))
+                user_msg = (
+                    f"Design: {prompt}\n"
+                    f"Dimension hints ({spec.units}): {dimensions}\n"
+                    f"Suggested operations: {operations}"
                 )
-                user_msg = f"Generate complete, executable Python CadQuery code for: {prompt}"
                 messages = [
-                    {"role": "system", "content": system_prompt},
+                    {"role": "system", "content": COT_GENERATOR_SYSTEM_PROMPT},
                     {"role": "user", "content": user_msg},
                 ]
 
                 raw_response, telemetry = await model_router.complete_chat(
                     messages=messages,
                     temperature=0.2,
-                    max_tokens=2048,
+                    max_tokens=settings.llm_max_output_tokens,
                     preferred_backend=preferred_backend,
                     preferred_model=preferred_model,
                     role="code",
@@ -54,13 +55,12 @@ class CadGenerator:
                 logger.warning(f"Online LLM code generation failed: {exc}. Using feature engine fallback.")
 
         # Offline Universal Parametric Synthesis Engine
+        started = time.perf_counter()
         thought, code, _ = feature_engine.synthesize(prompt, spec)
         telemetry = {
             "backend": "offline_universal_engine",
             "model": "cadforge-parametric-kernel-v2",
-            "latency_ms": 12.0,
-            "tokens_per_second": 850.0,
-            "gpu_accelerated": True,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
         }
         return thought, code, telemetry
 

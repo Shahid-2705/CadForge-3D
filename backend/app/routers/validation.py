@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 from typing import Optional
 
 from app.agents.repair_agent import repair_agent
@@ -14,7 +15,7 @@ class ValidationRequest(BaseModel):
 
 
 @router.post("/validate", response_model=CompileResult)
-async def validate_cad_code(req: ValidationRequest) -> CompileResult:
+def validate_cad_code(req: ValidationRequest) -> CompileResult:
     """
     Executes Python script in isolated sandbox and performs real OpenCASCADE
     topological B-Rep validation (BRepCheck_Analyzer, BRepGProp, TopExp_Explorer).
@@ -44,5 +45,5 @@ async def repair_cad_code(req: RepairRequest) -> CompileResult:
     )
 
     # Re-execute in sandbox
-    result = execute_cad_script(repaired_code)
+    result = await run_in_threadpool(execute_cad_script, repaired_code)
     return result

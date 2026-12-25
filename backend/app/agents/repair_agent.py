@@ -26,14 +26,13 @@ class RepairAgent:
         Diagnoses failure, queries LLM or applies AST/geometry repair heuristics,
         and returns corrected Python script.
         """
-        is_llm_available = await model_router.is_any_llm_available()
-
-        if is_llm_available:
+        if (preferred_backend or settings.default_inference_backend) != "offline":
             try:
+                traceback_tail = (compile_res.traceback or "")[-1500:]
                 repair_prompt = (
                     f"Original Prompt: {prompt}\n\n"
                     f"Failed CadQuery Script:\n```python\n{failed_code}\n```\n\n"
-                    f"OpenCASCADE / Python Exception:\n{compile_res.error_type}: {compile_res.traceback}\n"
+                    f"OpenCASCADE / Python Exception:\n{compile_res.error_type}: {traceback_tail}\n"
                     f"Failing Line Number: {compile_res.line_number}\n\n"
                     f"Please analyze the kernel error (e.g. fillet radius too large, non-planar face selection, "
                     f"unclosed wire, or boolean intersection) and provide the corrected, valid CadQuery code."
@@ -45,7 +44,7 @@ class RepairAgent:
                 raw, _ = await model_router.complete_chat(
                     messages=messages,
                     temperature=0.1,
-                    max_tokens=2048,
+                    max_tokens=settings.llm_max_output_tokens,
                     preferred_backend=preferred_backend,
                     preferred_model=preferred_model,
                     role="code",

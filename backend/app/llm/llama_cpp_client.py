@@ -1,4 +1,3 @@
-import json
 import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -10,7 +9,7 @@ logger = logging.getLogger("cadforge.llama_cpp")
 
 
 class LlamaCppClient:
-    """Client for local CUDA-accelerated llama-server.exe pinned to P-cores."""
+    """Client for local llama-server."""
 
     def __init__(
         self,
@@ -34,7 +33,7 @@ class LlamaCppClient:
     async def list_models(self) -> List[Dict[str, Any]]:
         """Lists models reported by llama-server."""
         try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
+            async with httpx.AsyncClient(timeout=2.0, headers={"Authorization": f"Bearer {self.api_key}"}) as client:
                 res = await client.get(f"{self.base_url}/models")
                 if res.status_code == 200:
                     data = res.json()
@@ -50,7 +49,7 @@ class LlamaCppClient:
         temperature: float = 0.2,
         max_tokens: int = 2048,
     ) -> Tuple[str, Dict[str, Any]]:
-        """Sends chat completion request to llama-server.exe with GPU offload."""
+        """Sends a chat completion request to llama-server."""
         target_model = model or self.model
         headers = {
             "Content-Type": "application/json",
@@ -77,8 +76,8 @@ class LlamaCppClient:
         latency_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
         usage = data.get("usage", {})
         completion_tokens = usage.get("completion_tokens", 0)
-        tokens_per_sec = 0.0
-        if latency_ms > 0 and completion_tokens > 0:
+        tokens_per_sec = data.get("timings", {}).get("predicted_per_second", 0.0)
+        if not tokens_per_sec and latency_ms > 0 and completion_tokens > 0:
             tokens_per_sec = round(completion_tokens / (latency_ms / 1000.0), 2)
 
         content = data["choices"][0]["message"]["content"]
@@ -87,7 +86,6 @@ class LlamaCppClient:
             "model": target_model,
             "latency_ms": latency_ms,
             "tokens_per_second": tokens_per_sec,
-            "gpu_accelerated": True,
         }
         return content, telemetry
 

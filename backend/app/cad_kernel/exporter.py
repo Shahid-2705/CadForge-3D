@@ -11,6 +11,8 @@ def export_cad_models(
     tolerance: float = 0.05,
     angular_tolerance: float = 0.1,
     params: Optional[Dict[str, float]] = None,
+    *,
+    include_glb_base64: bool = True,
 ) -> Dict[str, Any]:
     """
     Exports a CadQuery object to two completely separate pipelines:
@@ -121,8 +123,10 @@ def export_cad_models(
         glb_bytes = mesh.export(file_type="glb")
         glb_path.write_bytes(glb_bytes)
 
-    glb_data = glb_path.read_bytes()
-    glb_b64 = base64.b64encode(glb_data).decode("utf-8")
+    inline_glb = None
+    if include_glb_base64:
+        encoded_glb = base64.b64encode(glb_path.read_bytes()).decode("ascii")
+        inline_glb = f"data:model/gltf-binary;base64,{encoded_glb}"
 
     # -------------------------------------------------------------
     # 2. Pipeline A (AutoCAD 3D Model: 3D DXF & 3D DWG)
@@ -196,7 +200,7 @@ def export_cad_models(
         "step_path": str(step_path),
         "stl_path": str(stl_path),
         "glb_path": str(glb_path),
-        "glb_base64": f"data:model/gltf-binary;base64,{glb_b64}",
+        "glb_base64": inline_glb,
         # 3D Model outputs
         "dxf_3d_path": str(dxf_3d_path) if dxf_3d_path.exists() else None,
         "dwg_3d_path": str(dwg_3d_path) if (dwg_3d_path.exists() and dwg_3d_path.stat().st_size > 0) else None,

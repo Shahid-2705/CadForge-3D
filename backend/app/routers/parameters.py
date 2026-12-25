@@ -17,7 +17,7 @@ class ParameterBatchUpdateRequest(BaseModel):
 
 
 @router.post("/parameters/update", response_model=CompileResult)
-async def update_parameter(req: ParameterBatchUpdateRequest) -> CompileResult:
+def update_parameter(req: ParameterBatchUpdateRequest) -> CompileResult:
     """
     Modifies top-level numeric parameters via Python AST mutation and re-evaluates
     geometry in <300ms without calling the LLM when feature topology is unchanged.

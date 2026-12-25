@@ -1,312 +1,152 @@
-import React, { useState } from 'react';
-import {
-  Sparkles,
-  Cpu,
-  Layers,
-  HelpCircle,
-  Upload,
-  ChevronRight,
-  BrainCircuit,
-  Wrench,
-  CheckCircle2,
-  FileCode,
-  Image as ImageIcon,
-  Compass,
-  Sliders,
-  Send,
-  Zap,
-} from 'lucide-react';
-import { ClarifyQuestion, ModelInfo, PresetModel, SketchAnalysis } from '../types/cad';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, Box, Check, ChevronDown, Cpu, Paperclip, Sparkles, X } from 'lucide-react';
 import { cadApi } from '../api/cadApi';
+import { ClarifyQuestion, ModelInfo, PresetModel } from '../types/cad';
+
+export const modelId = (model: ModelInfo) => `${model.backend}/${model.name}`;
+
+const examples: Record<string, string> = {
+  impeller: 'Impeller', spur_gear: 'Spur gear', bearing_housing: 'Bearing housing',
+  nema17_mount: 'Motor mount', heatsink: 'Heat sink', l_bracket: 'L-bracket',
+};
 
 interface PromptPanelProps {
   prompt: string;
-  setPrompt: (p: string) => void;
-  onGenerate: (proactiveCheck: boolean) => void;
-  isGenerating: boolean;
-  generationStage?: string;
+  setPrompt: (prompt: string) => void;
+  onGenerate: (audit: boolean) => void;
+  busy: boolean;
+  generationStage: string;
   presets: Record<string, PresetModel>;
-  onSelectPreset: (presetKey: string) => void;
+  onSelectPreset: (key: string) => void;
   clarificationQuestions: ClarifyQuestion[];
-  clarificationAnswers: Record<string, any>;
-  onAnswerClarification: (id: string, val: any) => void;
+  clarificationAnswers: Record<string, string | number>;
+  onAnswerClarification: (id: string, value: string) => void;
   onSubmitClarified: () => void;
-  aiThought?: string;
-  referenceImage?: string;
-  setReferenceImage: (img?: string) => void;
   models: ModelInfo[];
-  selectedModel: string;
-  setSelectedModel: (m: string) => void;
-  selectedBackend: string;
-  setSelectedBackend: (b: string) => void;
+  modelKey: string;
+  setModelKey: (key: string) => void;
 }
 
-const INSPIRATION_PROMPTS = [
-  {
-    category: 'BioMEMS',
-    label: 'BBB Two-Layer Chip',
-    prompt: 'Replicate the BBB-on-chip design: two-layer straight channel with mixed port orientation, L=10mm, W=4mm, wc=0.5mm, vertical ports V-IN/V-OUT, side ports B-IN/B-OUT, 0.4um PET membrane, and sealing O-rings.',
-  },
-  {
-    category: 'Fixture',
-    label: '5-Layer PMMA Fixture',
-    prompt: 'Create a 5-layer PMMA fixture for a Blood-Brain Barrier (BBB) microfluidic chip with 4 M3 corner screws, 2 vertical vascular ports, and 2 lateral brain ports.',
-  },
-  {
-    category: 'Motion',
-    label: 'Involute Spur Gear',
-    prompt: 'Create a parametric spur gear with 20 teeth, module 2.0, face width 15mm, and a 12mm keyed bore.',
-  },
-  {
-    category: 'Bearings',
-    label: 'Flanged Bearing Mount',
-    prompt: 'Design a 4-bolt flanged bearing housing for a 52mm OD bearing with 72mm bolt circle.',
-  },
-  {
-    category: 'Thermal',
-    label: 'Extrusion Heatsink',
-    prompt: 'Design a 70x50mm aluminium heatsink with 8 thin cooling fins and PCB standoff mounting holes.',
-  },
-];
+export function PromptPanel({
+  prompt, setPrompt, onGenerate, busy, generationStage, presets, onSelectPreset,
+  clarificationQuestions, clarificationAnswers, onAnswerClarification, onSubmitClarified,
+  models, modelKey, setModelKey,
+}: PromptPanelProps) {
+  const [audit, setAudit] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const selected = models.find((model) => modelId(model) === modelKey);
+  const disabled = busy || uploading;
+  const [showAll, setShowAll] = useState(false);
+  const questions = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (clarificationQuestions.length) questions.current?.scrollIntoView({ block: 'nearest' });
+  }, [clarificationQuestions]);
 
-export const PromptPanel: React.FC<PromptPanelProps> = ({
-  prompt,
-  setPrompt,
-  onGenerate,
-  isGenerating,
-  generationStage,
-  presets,
-  onSelectPreset,
-  clarificationQuestions,
-  clarificationAnswers,
-  onAnswerClarification,
-  onSubmitClarified,
-  aiThought,
-  referenceImage,
-  setReferenceImage,
-  models,
-  selectedModel,
-  setSelectedModel,
-  selectedBackend,
-  setSelectedBackend,
-}) => {
-  const [proactiveAudit, setProactiveAudit] = useState<boolean>(true);
-  const [showThought, setShowThought] = useState<boolean>(false);
-  const [sketchAnalysis, setSketchAnalysis] = useState<SketchAnalysis | null>(null);
-  const [isUploadingSketch, setIsUploadingSketch] = useState<boolean>(false);
-
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setIsUploadingSketch(true);
+  const uploadSketch = async (file: File) => {
+    setUploading(true);
+    setUploadError('');
     try {
       const analysis = await cadApi.uploadSketch(file);
-      setSketchAnalysis(analysis);
-      setPrompt(
-        `Design ${analysis.detected_object} with dimensions ${JSON.stringify(
-          analysis.explicit_dimensions
-        )}`
-      );
-    } catch (err) {
-      console.error('Sketch analysis error:', err);
+      const dimensions = Object.entries(analysis.explicit_dimensions).map(([name, value]) => `${name}: ${value}`);
+      setPrompt(`Design ${analysis.detected_object}${dimensions.length ? ` with dimensions ${dimensions.join(', ')}` : ''}.`);
+    } catch (failure) {
+      setUploadError(failure instanceof Error ? failure.message : 'Sketch analysis failed.');
     } finally {
-      setIsUploadingSketch(false);
+      setUploading(false);
     }
   };
 
   return (
-    <div className="flex flex-col h-full bg-white text-[#263750] border-r border-[#DFE5EF] overflow-hidden">
-      {/* Panel Header */}
-      <div className="px-4 py-3.5 border-b border-[#DFE5EF] bg-[#F7F8FC]/80 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-[#EAF1FF] border border-[#356AE6]/20 flex items-center justify-center shadow-subtle">
-            <BrainCircuit className="w-4 h-4 text-[#356AE6]" />
-          </div>
-          <div>
-            <h2 className="text-xs font-bold uppercase tracking-wider text-[#163A75]">
-              AI Generative Kernel
-            </h2>
-            <p className="text-[10px] text-[#718096] font-mono">CadQuery 2.8+ / OpenCASCADE</p>
-          </div>
-        </div>
-        <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#EAF1FF] text-[#356AE6] border border-[#356AE6]/30 font-semibold font-mono">
-          Deterministic B-Rep
-        </span>
-      </div>
-
-      {/* Main Content Area */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {/* Prominent Prompt Input Box */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-semibold text-[#163A75] flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-[#356AE6]" />
-              <span>Natural Language Prompt</span>
-            </label>
-            <span className="text-[10px] font-mono text-[#718096]">Autonomous CAD Engine</span>
-          </div>
-
-          <div className="relative rounded-2xl border border-[#DFE5EF] bg-[#F7F8FC] focus-within:border-[#356AE6] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#356AE6]/10 transition-all p-3 shadow-subtle">
-            <textarea
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Describe the mechanical component you want to build (e.g., Blood-Brain Barrier microfluidic chip with vertical ports, spur gear, bearing mount)..."
-              rows={4}
-              className="w-full bg-transparent text-xs text-[#263750] placeholder-[#718096] focus:outline-none resize-none leading-relaxed font-sans"
-            />
-
-            <div className="flex items-center justify-between pt-2 border-t border-[#DFE5EF]/60 mt-1">
-              {/* Sketch Upload Pill */}
-              <label className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#718096] hover:text-[#163A75] hover:bg-[#EAF1FF] rounded-lg cursor-pointer transition">
-                <Upload className="w-3.5 h-3.5 text-[#356AE6]" />
-                <span>{isUploadingSketch ? 'Analyzing...' : 'Reference Sketch'}</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleFileUpload}
-                  className="hidden"
-                />
+    <div className="compose-scroll">
+      {!showAll && <>
+        <form onSubmit={(event) => { event.preventDefault(); onGenerate(audit); }}>
+          <label className="studio-label" htmlFor="design-brief">Design prompt</label>
+          <div className="prompt-box">
+            <textarea id="design-brief" value={prompt} onChange={(event) => setPrompt(event.target.value)}
+              disabled={disabled} placeholder="Describe your part and its dimensions…"
+              onKeyDown={(event) => {
+                if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !disabled && prompt.trim()) {
+                  event.preventDefault();
+                  onGenerate(audit);
+                }
+              }} />
+            <div className="prompt-tools">
+              <label className="studio-upload">
+                <Paperclip size={14} />{uploading ? 'Analyzing…' : 'Attach sketch'}
+                <input aria-label="Upload reference sketch" type="file" accept="image/*,.pdf" disabled={disabled}
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = '';
+                    if (file) void uploadSketch(file);
+                  }} />
               </label>
-
-              {/* Generate Button */}
-              <button
-                onClick={() => onGenerate(proactiveAudit)}
-                disabled={isGenerating || !prompt.trim()}
-                className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-xl bg-[#356AE6] hover:bg-[#2B58C4] disabled:opacity-50 text-white shadow-card transition-all cursor-pointer"
-              >
-                <Zap className={`w-3.5 h-3.5 fill-current ${isGenerating ? 'animate-bounce' : ''}`} />
-                <span>{isGenerating ? 'Synthesizing...' : 'Generate CAD'}</span>
-              </button>
+              {prompt && <button className="icon" type="button" title="Clear prompt" aria-label="Clear prompt" disabled={disabled}
+                onClick={() => { setPrompt(''); document.getElementById('design-brief')?.focus(); }}><X size={15} /></button>}
             </div>
           </div>
-        </div>
-
-        {/* Proactive Intent Audit / Clarifications */}
-        {clarificationQuestions.length > 0 && (
-          <div className="p-3.5 rounded-2xl bg-[#EAF1FF] border border-[#356AE6]/30 space-y-3 shadow-subtle">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#163A75]">
-              <HelpCircle className="w-4 h-4 text-[#356AE6]" />
-              <span>Engineering Design Intent Clarification</span>
-            </div>
-            <p className="text-[11px] text-[#718096]">
-              Please specify the following design parameters before OpenCASCADE solid synthesis:
-            </p>
-
-            <div className="space-y-2">
-              {clarificationQuestions.map((q) => (
-                <div key={q.id} className="text-xs space-y-1">
-                  <label className="text-[11px] font-medium text-[#263750]">{q.question}</label>
-                  {q.options && q.options.length > 0 ? (
-                    <div className="flex flex-wrap gap-1">
-                      {q.options.map((opt) => (
-                        <button
-                          key={opt}
-                          onClick={() => onAnswerClarification(q.id, opt)}
-                          className={`px-2 py-0.5 text-[11px] rounded-lg transition ${
-                            clarificationAnswers[q.id] === opt
-                              ? 'bg-[#356AE6] text-white font-semibold'
-                              : 'bg-white text-[#718096] border border-[#DFE5EF] hover:border-[#356AE6]'
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <input
-                      type="text"
-                      value={clarificationAnswers[q.id] || ''}
-                      onChange={(e) => onAnswerClarification(q.id, e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs bg-white border border-[#DFE5EF] rounded-lg text-[#263750] focus:outline-none focus:border-[#356AE6]"
-                    />
-                  )}
-                </div>
+          {uploadError && <p role="alert" className="compose-upload-error">{uploadError}</p>}
+          <label className="studio-label" htmlFor="inference-engine">Inference model</label>
+          <div className="studio-engine" title={selected?.description}>
+            <Cpu size={17} />
+            <select id="inference-engine" value={modelKey} disabled={disabled} onChange={(event) => setModelKey(event.target.value)}>
+              <option value="">Automatic</option>
+              {models.map((model) => (
+                <option key={modelId(model)} value={modelId(model)}>
+                  {model.backend === 'offline' ? 'Offline geometry engine' : model.name}
+                </option>
               ))}
-            </div>
-
-            <button
-              onClick={onSubmitClarified}
-              className="w-full py-1.5 bg-[#356AE6] text-white text-xs font-semibold rounded-xl hover:bg-[#2B58C4] shadow-sm transition"
-            >
-              Confirm Specifications &amp; Build Solid
-            </button>
+            </select>
+            {selected && <span>{selected.description.includes('CPU') ? 'CPU' : selected.backend}</span>}
+            <ChevronDown size={15} />
           </div>
-        )}
+          <label className="check-option">
+            <input type="checkbox" checked={audit} disabled={disabled} onChange={(event) => setAudit(event.target.checked)} />
+            <span><Check size={12} strokeWidth={3}/></span>Check dimensions first
+          </label>
+          <button className="studio-primary" type="submit" disabled={disabled || !prompt.trim()} title="Generate model (Ctrl or ⌘ + Enter)">
+            <Sparkles size={17} />{generationStage || 'Generate model'}<kbd>Ctrl ↵</kbd>
+          </button>
+        </form>
 
-        {/* Quick Engineering Presets Library */}
-        <div className="space-y-2 pt-1">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-[#163A75] uppercase tracking-wider">
-              Component Library ({Object.keys(presets).length})
-            </span>
-            <span className="text-[10px] text-[#718096] font-mono">1-Click Load</span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2">
-            {Object.entries(presets).map(([key, item]) => {
-              const isBBB = key.includes('bbb');
-              return (
-                <div
-                  key={key}
-                  onClick={() => onSelectPreset(key)}
-                  className={`p-2.5 rounded-xl border transition-all cursor-pointer card-hover ${
-                    isBBB
-                      ? 'bg-[#EAF1FF]/70 border-[#356AE6]/40 hover:border-[#356AE6]'
-                      : 'bg-white border-[#DFE5EF] hover:border-[#356AE6]/50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-semibold text-[#163A75] truncate">
-                      {item.title}
-                    </span>
-                    <span
-                      className={`text-[9px] px-1.5 py-0.5 rounded-full font-mono uppercase font-semibold ${
-                        isBBB
-                          ? 'bg-[#356AE6] text-white'
-                          : 'bg-[#F7F8FC] text-[#718096] border border-[#DFE5EF]'
-                      }`}
-                    >
-                      {item.category || 'CAD'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#718096] line-clamp-2 leading-relaxed">
-                    {item.description}
-                  </p>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Quick Inspiration Prompts */}
-        <div className="space-y-2 pt-2">
-          <span className="text-xs font-bold text-[#163A75] uppercase tracking-wider">
-            Inspiration Prompts
-          </span>
-          <div className="flex flex-wrap gap-1.5">
-            {INSPIRATION_PROMPTS.map((insp, idx) => (
-              <button
-                key={idx}
-                onClick={() => setPrompt(insp.prompt)}
-                className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[#F7F8FC] hover:bg-[#EAF1FF] text-[#263750] border border-[#DFE5EF] hover:border-[#356AE6]/40 transition text-left"
-              >
-                <span className="text-[#356AE6] font-semibold mr-1">[{insp.category}]</span>
-                <span>{insp.label}</span>
-              </button>
+        {clarificationQuestions.length > 0 && (
+          <section className="studio-clarification" ref={questions}>
+            <h3>Confirm dimensions</h3>
+            {clarificationQuestions.map((question) => (
+              <label key={question.id}>
+                {question.question}
+                <input value={clarificationAnswers[question.id] ?? ''} disabled={busy}
+                  list={question.options?.length ? `options-${question.id}` : undefined}
+                  onChange={(event) => onAnswerClarification(question.id, event.target.value)} />
+                {question.options?.length ? (
+                  <datalist id={`options-${question.id}`}>
+                    {question.options.map((option) => <option key={option} value={option} />)}
+                  </datalist>
+                ) : null}
+              </label>
             ))}
-          </div>
-        </div>
-      </div>
+            <button className="studio-primary" type="button" disabled={busy} onClick={onSubmitClarified}>Build with these dimensions</button>
+          </section>
+        )}
+      </>}
 
-      {/* Model & Hardware Telemetry Footer */}
-      <div className="p-3 border-t border-[#DFE5EF] bg-[#F7F8FC] text-[11px] text-[#718096] font-mono flex items-center justify-between">
-        <div className="flex items-center gap-1.5">
-          <Cpu className="w-3.5 h-3.5 text-[#356AE6]" />
-          <span>Local Engine</span>
+      <section className="studio-library">
+        <div className="library-heading">
+          <h3>Model library</h3>
+          <button onClick={() => setShowAll(!showAll)}>{showAll ? 'Back' : 'View all'}<ArrowRight size={14} /></button>
         </div>
-        <span className="font-semibold text-[#163A75]">OpenCASCADE / RTX 5060</span>
-      </div>
+        <div className="examples">
+          {Object.entries(presets).slice(0, showAll ? undefined : 4).map(([key, preset]) => (
+            <button key={key} type="button" disabled={disabled} title={preset.title} onClick={() => {
+              setShowAll(false);
+              onSelectPreset(key);
+            }}>
+              {examples[key] ? <img src={`/${key}.webp`} alt="" /> : <Box size={26} />}
+              <span>{examples[key] || preset.title}</span>
+            </button>
+          ))}
+        </div>
+      </section>
     </div>
   );
-};
+}

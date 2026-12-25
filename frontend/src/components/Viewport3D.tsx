@@ -1,552 +1,368 @@
-import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
-import {
-  OrbitControls,
-  GizmoHelper,
-  GizmoViewport,
-  Grid,
-  Center,
-  ContactShadows,
-} from '@react-three/drei';
+import { GizmoHelper, GizmoViewport, Grid, Html, OrbitControls, OrthographicCamera, PerspectiveCamera } from '@react-three/drei';
+import { Box, ChevronDown, Focus, Grid2X2, Layers, LoaderCircle, Maximize2, Minimize2, PanelLeftOpen, Ruler, ScanLine, Scissors, Sun } from 'lucide-react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import {
-  Layers,
-  Box,
-  Scissors,
-  RefreshCw,
-  Maximize2,
-  Eye,
-  Camera,
-  Compass,
-} from 'lucide-react';
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-export type BgThemeKey = 'studio' | 'clean' | 'warm';
-
-export interface BgThemeConfig {
-  id: BgThemeKey;
-  name: string;
-  hex: string;
-  isLight: boolean;
-  gridCell: string;
-  gridSection: string;
-  modelColor: number;
-  textColor: string;
-}
-
-export const BG_THEMES: Record<BgThemeKey, BgThemeConfig> = {
-  studio: {
-    id: 'studio',
-    name: 'Precision Studio',
-    hex: '#F3F6FC',
-    isLight: true,
-    gridCell: '#E2E8F0',
-    gridSection: '#CBD5E1',
-    modelColor: 0x356ae6,
-    textColor: '#163A75',
-  },
-  clean: {
-    id: 'clean',
-    name: 'Pure White',
-    hex: '#FFFFFF',
-    isLight: true,
-    gridCell: '#EEF2F6',
-    gridSection: '#DFE5EF',
-    modelColor: 0x20a69a,
-    textColor: '#163A75',
-  },
-  warm: {
-    id: 'warm',
-    name: 'Warm Paper',
-    hex: '#FAF9F6',
-    isLight: true,
-    gridCell: '#EBE7DF',
-    gridSection: '#D4CFC4',
-    modelColor: 0x356ae6,
-    textColor: '#263750',
-  },
+const themes = {
+  Studio: '#f3f3f1', White: '#fff', Warm: '#f3ede5',
 };
 
-interface Viewport3DProps {
-  glbBase64?: string;
-  glbUrl?: string;
-  isCompiling: boolean;
-  bgTheme?: BgThemeKey;
-  onThemeChange?: (theme: BgThemeKey) => void;
-  showEdges?: boolean;
+const views = {
+  Isometric: [1, 1.26, 1.25],
+  Top: [0, 1, 0.0001],
+  Front: [0, 0, 1],
+  Right: [1, 0, 0],
+} as const;
+type View = keyof typeof views;
+
+// Procedural softbox reflections, shared by every unpainted mechanical part.
+function brushedMetal() {
+  const size = 384;
+  const pixels = new Uint8Array(size * size * 4);
+  const band = (x: number, width: number) => Math.exp(-((x / width) ** 2));
+  for (let i = 0; i < size * size; i++) {
+    const x = (i % size + 0.5) * 2 / size - 1;
+    const y = (Math.floor(i / size) + 0.5) * 2 / size - 1;
+    const z = Math.sqrt(Math.max(0, 1 - x*x - y*y));
+    const angle = Math.atan2(2 * x * z, 2 * z * z - 1);
+    const light = 0.41 + 0.24 * y + 0.10 * z
+      + 0.32 * band(y - 0.72 + x * 0.18, 0.30)
+      + 0.35 * band(angle + 1.12, 0.49)
+      + 0.33 * band(angle - 2.16, 0.56)
+      - 0.21 * band(angle - 0.50, 0.47)
+      + 0.18 * band(y + 0.58, 0.11) + 0.19 * (1 - z) ** 4;
+    const tone = Math.min(250, Math.max(36, light * 255));
+    pixels.set([tone * .98, tone, Math.min(255, tone * 1.025), 255], i * 4);
+  }
+  const texture = new THREE.DataTexture(pixels, size, size);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
 }
 
-// Material shader styling for multi-component microfluidic & mechanical assemblies
-function applyComponentMaterials(
-  object: THREE.Object3D,
-  wireframe: boolean,
-  clippingPlanes: THREE.Plane[],
-  showEdges: boolean
-) {
-  object.traverse((child) => {
-    if ((child as THREE.Mesh).isMesh) {
-      const mesh = child as THREE.Mesh;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+const metal = brushedMetal();
 
-      const partName = (mesh.name || child.parent?.name || '').toLowerCase();
+class PreviewBoundary extends Component<{ children: ReactNode }, { unavailable: boolean }> {
+  state = { unavailable: false };
 
-      // Check if already configured or construct material
-      let mat: THREE.Material;
+  static getDerivedStateFromError() {
+    return { unavailable: true };
+  }
 
-      if (wireframe) {
-        mat = new THREE.MeshBasicMaterial({
-          color: 0x163a75,
-          wireframe: true,
-          clippingPlanes,
-        });
-      } else if (partName.includes('pmma') || partName.includes('acrylic')) {
-        // High-clarity optical PMMA with cool-blue edge refraction
-        mat = new THREE.MeshPhysicalMaterial({
-          color: new THREE.Color(0xdce8fc),
-          transmission: 0.88,
-          opacity: 0.38,
-          transparent: true,
-          roughness: 0.08,
-          metalness: 0.05,
-          ior: 1.49,
-          thickness: 3.5,
-          clippingPlanes,
-          clipShadows: true,
-        });
-      } else if (
-        partName.includes('top_pdms') ||
-        partName.includes('vascular') ||
-        partName.includes('pink')
-      ) {
-        // Vascular PDMS layer: translucent soft rose
-        mat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(0xf472b6),
-          opacity: 0.68,
-          transparent: true,
-          roughness: 0.22,
-          metalness: 0.05,
-          clippingPlanes,
-          clipShadows: true,
-        });
-      } else if (
-        partName.includes('bottom_pdms') ||
-        partName.includes('brain') ||
-        partName.includes('blue')
-      ) {
-        // Brain-side PDMS layer: translucent cyan-blue
-        mat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(0x60a5fa),
-          opacity: 0.68,
-          transparent: true,
-          roughness: 0.22,
-          metalness: 0.05,
-          clippingPlanes,
-          clipShadows: true,
-        });
-      } else if (partName.includes('membrane') || partName.includes('pet')) {
-        // 0.4 um PET porous membrane: crisp white / porcelain
-        mat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(0xf8fafc),
-          opacity: 0.96,
-          transparent: true,
-          roughness: 0.35,
-          metalness: 0.1,
-          clippingPlanes,
-          clipShadows: true,
-        });
-      } else if (
-        partName.includes('screw') ||
-        partName.includes('nut') ||
-        partName.includes('fastener')
-      ) {
-        // M3 Stainless Steel fasteners: satin metallic
-        mat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(0xd1d5db),
-          metalness: 0.85,
-          roughness: 0.25,
-          clippingPlanes,
-          clipShadows: true,
-        });
-      } else if (partName.includes('o_ring') || partName.includes('gasket')) {
-        // Sealing O-ring gaskets: black fluorosilicone elastomer
-        mat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(0x1e293b),
-          roughness: 0.55,
-          metalness: 0.05,
-          clippingPlanes,
-          clipShadows: true,
-        });
-      } else {
-        // Standalone single mechanical components: precision royal blue
-        mat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(0x356ae6),
-          roughness: 0.3,
-          metalness: 0.45,
-          clippingPlanes,
-          clipShadows: true,
-        });
-      }
+  render() {
+    return this.state.unavailable
+      ? <p className="viewport-render-error" role="status">3D rendering is unavailable on this device.</p>
+      : this.props.children;
+  }
+}
 
-      mesh.material = mat;
+interface Preview {
+  source: string;
+  scene: THREE.Group;
+  bounds: THREE.Box3;
+}
 
-      // Add edge outline wireframe so transparent surfaces never vanish
-      if (showEdges && !mesh.children.some((c) => c.name === '__edge_helper__')) {
-        try {
-          const edgeGeo = new THREE.EdgesGeometry(mesh.geometry, 28);
-          const edgeMat = new THREE.LineBasicMaterial({
-            color: partName.includes('pmma') ? 0x163a75 : 0x0f172a,
-            transparent: true,
-            opacity: partName.includes('pmma') ? 0.35 : 0.2,
-            linewidth: 1,
-          });
-          const edgeLines = new THREE.LineSegments(edgeGeo, edgeMat);
-          edgeLines.name = '__edge_helper__';
-          mesh.add(edgeLines);
-        } catch {
-          // ignore geometry edge issues
-        }
-      }
+function disposeScene(scene: THREE.Group) {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  scene.traverse((child) => {
+    if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+      geometries.add(child.geometry);
+      if (child.userData.shaded instanceof THREE.Material) materials.add(child.userData.shaded);
+      for (const material of Array.isArray(child.material) ? child.material : [child.material]) materials.add(material);
     }
   });
+  geometries.forEach((geometry) => geometry.dispose());
+  materials.forEach((material) => material.dispose());
 }
 
-function ModelMesh({
-  glbData,
-  wireframe,
-  clipPlaneZ,
-  clipEnabled,
-  showEdges,
-}: {
-  glbData: string;
-  wireframe: boolean;
-  clipPlaneZ: number;
-  clipEnabled: boolean;
-  showEdges: boolean;
-}) {
-  const [scene, setScene] = useState<THREE.Group | null>(null);
-  const { gl } = useThree();
-
-  const localClipPlane = useMemo(() => {
-    return new THREE.Plane(new THREE.Vector3(0, 0, -1), clipPlaneZ);
-  }, [clipPlaneZ]);
-
+function usePreview(source: string | undefined) {
+  const [preview, setPreview] = useState<Preview>();
+  const [failedSource, setFailedSource] = useState<string>();
   useEffect(() => {
-    gl.localClippingEnabled = clipEnabled;
-  }, [clipEnabled, gl]);
+    if (!source) return;
+    const request = new AbortController();
+    let scene: THREE.Group | undefined;
 
-  useEffect(() => {
-    if (!glbData) {
-      setScene(null);
-      return;
-    }
+    const load = async () => {
+      try {
+        const response = await fetch(source, { signal: request.signal });
+        if (!response.ok) throw new Error(`Preview request failed (${response.status})`);
+        const gltf = await new GLTFLoader().parseAsync(await response.arrayBuffer(), '');
+        scene = gltf.scene;
+        if (request.signal.aborted) {
+          disposeScene(scene);
+          return;
+        }
+        // CadQuery exports Z-up. The viewer floor and orbit controls use Y-up.
+        scene.rotation.x = -Math.PI / 2;
+        const bounds = new THREE.Box3().setFromObject(scene);
+        if (bounds.isEmpty()) throw new Error('The preview contains no mesh.');
 
-    const loader = new GLTFLoader();
-    loader.load(
-      glbData,
-      (gltf) => {
-        applyComponentMaterials(
-          gltf.scene,
-          wireframe,
-          clipEnabled ? [localClipPlane] : [],
-          showEdges
-        );
-        setScene(gltf.scene);
-      },
-      undefined,
-      (err) => {
-        console.error('Failed to load GLB mesh:', err);
+        const meshes: THREE.Mesh[] = [];
+        scene.traverse((child) => { if (child instanceof THREE.Mesh) meshes.push(child); });
+        const original = new Set<THREE.Material>();
+        meshes.forEach((mesh) => {
+          (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).forEach((material) => original.add(material));
+          const part = (mesh.name || mesh.parent?.name || '').toLowerCase();
+          const clear = part.includes('pmma') || part.includes('acrylic');
+          if (!mesh.geometry.hasAttribute('normal')) {
+            const originalGeometry = mesh.geometry;
+            mesh.geometry = toCreasedNormals(originalGeometry, Math.PI / 5);
+            if (originalGeometry !== mesh.geometry) originalGeometry.dispose();
+          }
+          mesh.material = new THREE.MeshMatcapMaterial({
+            matcap: metal,
+            color: clear ? '#dbeafe' : '#ffffff',
+            vertexColors: !clear && (meshes.length > 1 || source === '/impeller.glb') && mesh.geometry.hasAttribute('color'),
+            transparent: clear,
+            opacity: clear ? 0.36 : 1,
+            depthWrite: !clear,
+          });
+        });
+        original.forEach((material) => material.dispose());
+        setPreview({ source, scene, bounds });
+      } catch {
+        if (!request.signal.aborted) setFailedSource(source);
       }
-    );
-  }, [glbData, wireframe, clipEnabled, localClipPlane, showEdges]);
+    };
 
-  if (!scene) return null;
+    void load();
+    return () => {
+      request.abort();
+      if (scene) disposeScene(scene);
+    };
+  }, [source]);
+  return { preview: preview?.source === source ? preview : undefined, failed: Boolean(source && failedSource === source) };
+}
 
+function Model({ preview, wireframe, edges, section }: {
+  preview: Preview;
+  wireframe: boolean;
+  edges: boolean;
+  section: number | null;
+}) {
+  const { gl, invalidate } = useThree();
+  const clip = useMemo(() => new THREE.Plane(new THREE.Vector3(0, -1, 0)), []);
+  const clipPlanes = useMemo(() => [clip], [clip]);
+  const lineMaterial = useMemo(() => new THREE.MeshBasicMaterial({ color: '#454644', wireframe: true }), []);
+  useEffect(() => () => lineMaterial.dispose(), [lineMaterial]);
+
+  useEffect(() => {
+    clip.constant = section ?? 0;
+    const clipping = section !== null;
+    gl.localClippingEnabled = clipping;
+    const meshes: THREE.Mesh[] = [];
+    preview.scene.traverse((child) => { if (child instanceof THREE.Mesh) meshes.push(child); });
+
+    for (const mesh of meshes) {
+      // usePreview assigns a single matcap material to each mesh.
+      const shaded: THREE.Material = mesh.userData.shaded ??= mesh.material;
+      const material = wireframe ? lineMaterial : shaded;
+      material.clippingPlanes = clipping ? clipPlanes : null;
+      mesh.material = material;
+      let outline = mesh.children.find((child) => child.name === 'feature-edges');
+      if (!outline && edges) {
+        outline = new THREE.LineSegments(
+          new THREE.EdgesGeometry(mesh.geometry, 28),
+          new THREE.LineBasicMaterial({ color: '#212423', transparent: true, opacity: 0.62, clippingPlanes: clipPlanes })
+        );
+        outline.name = 'feature-edges';
+        mesh.add(outline);
+      }
+      if (outline) outline.visible = edges && !wireframe;
+    }
+    invalidate();
+    return () => {
+      gl.localClippingEnabled = false;
+      for (const mesh of meshes) mesh.material = mesh.userData.shaded;
+    };
+  }, [preview, wireframe, edges, section, clip, clipPlanes, gl, invalidate, lineMaterial]);
+
+  return <primitive object={preview.scene} />;
+}
+
+function Scene({ preview, view, frame, ortho, grid, wireframe, edges, section, annotations, onEdit }: {
+  preview?: Preview;
+  view: View;
+  frame: number;
+  ortho: boolean;
+  grid: boolean;
+  wireframe: boolean;
+  edges: boolean;
+  section: number | null;
+  annotations: boolean;
+  onEdit: (name: string) => void;
+}) {
+  const controls = useRef<ElementRef<typeof OrbitControls>>(null);
+  const { camera, size, invalidate } = useThree();
+  const sphere = useMemo(() => preview?.bounds.getBoundingSphere(new THREE.Sphere()), [preview]);
+  const radius = Math.max(sphere?.radius ?? 36, 0.01);
+  const center = useMemo(() => sphere?.center ?? new THREE.Vector3(), [sphere]);
+  const gridStep = 10 ** Math.floor(Math.log10(radius / 3));
+  const example = preview?.source === '/impeller.glb';
+
+  useEffect(() => {
+    if (!controls.current || !size.width || !size.height) return;
+    const direction = new THREE.Vector3(...views[view]).normalize();
+    const aspect = size.width / size.height;
+    const halfFov = THREE.MathUtils.degToRad(21);
+    const hero = example && view === 'Isometric';
+    const padding = hero ? (aspect < 0.85 ? 0.83 : 0.90) : 1.24;
+    const distance = radius * padding / Math.sin(Math.min(halfFov, Math.atan(Math.tan(halfFov) * aspect)));
+    const target = center.clone();
+    if (hero) target.y = 0;
+    camera.position.copy(target).addScaledVector(direction, distance);
+    camera.near = radius * 0.005;
+    camera.far = Math.max(radius * 100, distance * 3);
+    if (camera instanceof THREE.OrthographicCamera) {
+      camera.zoom = Math.min(size.width, size.height) / (radius * 2.45);
+    }
+    camera.updateProjectionMatrix();
+    controls.current.target.copy(target);
+    controls.current.update();
+    invalidate();
+  }, [camera, center, radius, view, frame, size.width, size.height, example, invalidate]);
+
+  const floor = preview?.bounds.min.y ?? 0;
+  const extent = preview?.bounds.getSize(new THREE.Vector3());
   return (
-    <Center top>
-      <primitive object={scene} />
-    </Center>
+    <>
+      {ortho ? <OrthographicCamera makeDefault /> : <PerspectiveCamera makeDefault fov={42} />}
+      {grid && <Grid infiniteGrid position={[center.x, floor - radius * 0.001, center.z]} cellSize={gridStep}
+        sectionSize={gridStep * 5} cellColor="#d5d6d2" sectionColor="#b9bcb8"
+        fadeDistance={radius * 10} fadeStrength={1.6} />}
+      {extent && !wireframe && section === null && view === 'Isometric' && (
+        <mesh position={[center.x, floor - radius * 0.003, center.z]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[extent.x * 1.65, extent.z * 1.65]} />
+          <shaderMaterial transparent depthWrite={false}
+            vertexShader={`varying vec2 st;
+              void main() { st = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`}
+            fragmentShader={`varying vec2 st;
+              void main() {
+                float distance = length(st - vec2(0.515, 0.495));
+                float ambient = 0.22 * (1.0 - smoothstep(0.21, 0.46, distance));
+                float contact = 0.28 * (1.0 - smoothstep(0.275, 0.32, distance));
+                gl_FragColor = vec4(0.08, 0.07, 0.055, ambient + contact);
+              }`} />
+        </mesh>
+      )}
+      {preview && <Model preview={preview} wireframe={wireframe} edges={edges} section={section} />}
+      {example && annotations && section === null && (
+        <>
+          <Html position={[6, 38, -6]} zIndexRange={[2, 1]}>
+            <button className="callout bore" title="Edit bore diameter" onClick={() => onEdit('bore_diameter')}>
+              <span>Ø 16 mm</span>
+            </button>
+          </Html>
+          <Html position={[-36, 6, 48]} zIndexRange={[2, 1]}>
+            <button className="callout diameter" title="Edit outer diameter" onClick={() => onEdit('diameter')}>
+              <span>Ø 120 mm</span>
+            </button>
+          </Html>
+        </>
+      )}
+      <OrbitControls ref={controls} makeDefault enableDamping minDistance={radius * 0.06} />
+      <GizmoHelper alignment="bottom-right" margin={[55, 60]}>
+        <GizmoViewport axisColors={['#ed622a', '#525457', '#808481']} labels={['X', 'Z', '−Y']} labelColor="#fff" />
+      </GizmoHelper>
+    </>
   );
 }
 
-// Controls Camera view angles smoothly
-function CameraController({
-  viewPreset,
-  isOrtho,
-}: {
-  viewPreset: 'iso' | 'top' | 'front' | 'right';
-  isOrtho: boolean;
-}) {
-  const { camera } = useThree();
-
-  useEffect(() => {
-    if (viewPreset === 'top') {
-      camera.position.set(0, 110, 0.001);
-      camera.up.set(0, 0, -1);
-    } else if (viewPreset === 'front') {
-      camera.position.set(0, 0, 110);
-      camera.up.set(0, 1, 0);
-    } else if (viewPreset === 'right') {
-      camera.position.set(110, 0, 0);
-      camera.up.set(0, 1, 0);
-    } else {
-      camera.position.set(70, 70, 70);
-      camera.up.set(0, 1, 0);
-    }
-    camera.lookAt(0, 0, 0);
-  }, [camera, viewPreset, isOrtho]);
-
-  return null;
+interface ViewportProps {
+  source?: string;
+  busyLabel: string;
+  onEdit: (name: string) => void;
+  onExpand?: () => void;
 }
 
-export const Viewport3D: React.FC<Viewport3DProps> = ({
-  glbBase64,
-  glbUrl,
-  isCompiling,
-  bgTheme: externalTheme,
-  onThemeChange: externalSetTheme,
-}) => {
-  const [localTheme, setLocalTheme] = useState<BgThemeKey>('studio');
-  const currentThemeKey = externalTheme || localTheme;
-  const activeTheme = BG_THEMES[currentThemeKey] || BG_THEMES.studio;
+export function Viewport3D({ source, busyLabel, onEdit, onExpand }: ViewportProps) {
+  const [view, setView] = useState<View>('Isometric');
+  const [frame, setFrame] = useState(0);
+  const [ortho, setOrtho] = useState(false);
+  const [display, setDisplay] = useState('Shaded');
+  const [theme, setTheme] = useState<keyof typeof themes>('Studio');
+  const [section, setSection] = useState(false);
+  const [grid, setGrid] = useState(false);
+  const [annotations, setAnnotations] = useState(true);
+  const [full, setFull] = useState(false);
+  const [sectionFraction, setSectionFraction] = useState(0.5);
+  const { preview, failed } = usePreview(source);
+  const sectionHeight = preview ? THREE.MathUtils.lerp(preview.bounds.min.y, preview.bounds.max.y, sectionFraction) : null;
 
-  const [wireframe, setWireframe] = useState<boolean>(false);
-  const [showEdges, setShowEdges] = useState<boolean>(true);
-  const [isOrtho, setIsOrtho] = useState<boolean>(false);
-  const [clipEnabled, setClipEnabled] = useState<boolean>(false);
-  const [clipZ, setClipZ] = useState<number>(30);
-  const [viewPreset, setViewPreset] = useState<'iso' | 'top' | 'front' | 'right'>('iso');
-  const [cameraKey, setCameraKey] = useState<number>(0);
-
-  const activeGlbSource = glbBase64 || glbUrl;
-
-  const resetCamera = () => {
-    setViewPreset('iso');
-    setCameraKey((prev) => prev + 1);
-  };
+  useEffect(() => {
+    if (!full) return;
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setFull(false); };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [full]);
 
   return (
-    <div
-      className="relative w-full h-full flex flex-col overflow-hidden select-none transition-colors duration-300"
-      style={{ backgroundColor: activeTheme.hex }}
-    >
-      {/* Top Floating Glass Command Bar (Show, Don't Tell Style) */}
-      <div className="absolute top-4 left-4 right-4 z-10 flex items-center justify-between pointer-events-none">
-        {/* Left Viewport Controls Pill */}
-        <div className="pointer-events-auto flex items-center gap-1 bg-white/90 backdrop-blur-md px-2 py-1.5 rounded-xl border border-[#DFE5EF] shadow-card text-[#263750]">
-          {/* Shaded / Wireframe / Edges */}
-          <button
-            onClick={() => setWireframe(!wireframe)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg transition-all ${
-              wireframe
-                ? 'bg-[#356AE6] text-white shadow-sm'
-                : 'text-[#263750] hover:bg-[#EAF1FF] hover:text-[#163A75]'
-            }`}
-            title="Toggle Wireframe mode"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>{wireframe ? 'Wireframe' : 'Solid B-Rep'}</span>
-          </button>
-
-          <button
-            onClick={() => setShowEdges(!showEdges)}
-            className={`flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg transition-all ${
-              showEdges
-                ? 'bg-[#EAF1FF] text-[#163A75] font-semibold border border-[#356AE6]/30'
-                : 'text-[#718096] hover:bg-slate-100 hover:text-[#263750]'
-            }`}
-            title="Toggle Feature Edge Outlines"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span>Edges</span>
-          </button>
-
-          <div className="w-[1px] h-4 bg-[#DFE5EF] mx-1" />
-
-          {/* Perspective / Ortho */}
-          <button
-            onClick={() => setIsOrtho(!isOrtho)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg transition-all ${
-              isOrtho
-                ? 'bg-[#356AE6] text-white font-semibold shadow-sm'
-                : 'text-[#263750] hover:bg-[#EAF1FF] hover:text-[#163A75]'
-            }`}
-            title="Switch between Perspective and Orthographic camera projection"
-          >
-            <Box className="w-3.5 h-3.5" />
-            <span>{isOrtho ? 'Ortho (2D)' : 'Perspective'}</span>
-          </button>
-
-          {/* Section Cut */}
-          <button
-            onClick={() => setClipEnabled(!clipEnabled)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg transition-all ${
-              clipEnabled
-                ? 'bg-[#E9A65A] text-white font-semibold shadow-sm'
-                : 'text-[#263750] hover:bg-[#EAF1FF] hover:text-[#163A75]'
-            }`}
-            title="Dynamic Cross-Section Inspection Plane"
-          >
-            <Scissors className="w-3.5 h-3.5" />
-            <span>Section</span>
-          </button>
-
-          <div className="w-[1px] h-4 bg-[#DFE5EF] mx-1" />
-
-          {/* Reset Camera */}
-          <button
-            onClick={resetCamera}
-            className="p-1.5 rounded-lg text-[#718096] hover:text-[#163A75] hover:bg-[#EAF1FF] transition-all"
-            title="Reset Camera Framing"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Right Camera Angle Quick Switcher */}
-        <div className="pointer-events-auto flex items-center gap-1 bg-white/90 backdrop-blur-md px-2 py-1.5 rounded-xl border border-[#DFE5EF] shadow-card text-[#263750] text-xs">
-          <span className="text-[11px] font-mono text-[#718096] uppercase px-1">View</span>
-          {(['iso', 'top', 'front', 'right'] as const).map((v) => (
-            <button
-              key={v}
-              onClick={() => setViewPreset(v)}
-              className={`px-2 py-0.5 rounded-lg capitalize transition-all ${
-                viewPreset === v
-                  ? 'bg-[#163A75] text-white font-semibold shadow-sm'
-                  : 'text-[#718096] hover:bg-slate-100 hover:text-[#263750]'
-              }`}
-            >
-              {v}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Cross-Section Cutting Slider Popup */}
-      {clipEnabled && (
-        <div className="absolute top-16 left-4 z-10 bg-white/95 backdrop-blur-md border border-[#E9A65A]/50 rounded-xl p-3 shadow-card flex items-center gap-3 text-xs text-[#263750]">
-          <Scissors className="w-4 h-4 text-[#E9A65A]" />
-          <span className="font-mono font-medium">Cut Z: {clipZ} mm</span>
-          <input
-            type="range"
-            min={-80}
-            max={80}
-            step={1}
-            value={clipZ}
-            onChange={(e) => setClipZ(parseFloat(e.target.value))}
-            className="w-36 accent-[#E9A65A] h-1.5 bg-[#DFE5EF] rounded-lg cursor-pointer"
-          />
-        </div>
-      )}
-
-      {/* Compiling Spinner Overlay */}
-      {isCompiling && (
-        <div className="absolute inset-0 z-20 bg-white/40 backdrop-blur-sm flex flex-col items-center justify-center pointer-events-none transition-all">
-          <div className="w-12 h-12 border-3 border-[#356AE6]/20 border-t-[#356AE6] rounded-full animate-spin mb-3"></div>
-          <div className="bg-white px-4 py-1.5 rounded-full shadow-card border border-[#DFE5EF] flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-[#356AE6] animate-ping" />
-            <p className="text-xs font-semibold text-[#163A75] font-mono tracking-wide">
-              OpenCASCADE Kernel Synthesizing Solid...
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Three.js R3F Canvas with Light Environment */}
-      <div className="flex-1 w-full h-full cursor-grab active:cursor-grabbing">
-        <Canvas
-          key={`${cameraKey}-${currentThemeKey}`}
-          orthographic={isOrtho}
-          camera={{
-            position: [70, 70, 70],
-            fov: 42,
-            zoom: isOrtho ? 8 : 1,
-            near: 0.1,
-            far: 2000,
-          }}
-          shadows
-        >
-          {/* Light Theme Background */}
-          <color attach="background" args={[activeTheme.hex]} />
-
-          <CameraController viewPreset={viewPreset} isOrtho={isOrtho} />
-
-          {/* Precision Studio Illumination */}
-          <ambientLight intensity={0.9} />
-          <directionalLight
-            position={[80, 140, 80]}
-            intensity={1.3}
-            castShadow
-            shadow-mapSize={[2048, 2048]}
-            shadow-bias={-0.0001}
-          />
-          <directionalLight position={[-80, 50, -80]} intensity={0.5} />
-          <directionalLight position={[0, -100, 0]} intensity={0.25} />
-
-          {/* Model Rendering */}
-          <Suspense fallback={null}>
-            {activeGlbSource ? (
-              <>
-                <ModelMesh
-                  glbData={activeGlbSource}
-                  wireframe={wireframe}
-                  clipPlaneZ={clipZ}
-                  clipEnabled={clipEnabled}
-                  showEdges={showEdges}
-                />
-                {/* Soft Contact Ambient Occlusion Shadows on floor */}
-                <ContactShadows
-                  position={[0, 0, 0]}
-                  opacity={0.3}
-                  scale={120}
-                  blur={1.8}
-                  far={35}
-                  color="#163A75"
-                />
-              </>
-            ) : null}
-          </Suspense>
-
-          {/* Engineering Floor Grid */}
-          <Grid
-            renderOrder={-1}
-            position={[0, -0.01, 0]}
-            infiniteGrid
-            cellSize={5}
-            sectionSize={25}
-            sectionColor={activeTheme.gridSection}
-            cellColor={activeTheme.gridCell}
-            fadeDistance={280}
-            fadeStrength={1.2}
-          />
-
-          {/* 3D Orientation Gizmo */}
-          <GizmoHelper alignment="bottom-right" margin={[70, 70]}>
-            <GizmoViewport
-              axisColors={['#EF4444', '#10B981', '#356AE6']}
-              labelColor="#163A75"
-            />
-          </GizmoHelper>
-
-          <OrbitControls
-            makeDefault
-            enableDamping
-            dampingFactor={0.08}
-            minDistance={5}
-            maxDistance={800}
-          />
+    <div className="cad-viewport" data-full={full} data-theme={theme} style={{ backgroundColor: themes[theme] }}>
+      <PreviewBoundary>
+        <Canvas frameloop="demand" dpr={[1, 1.5]} gl={{ alpha: true }}
+          fallback={<p className="viewport-render-error">WebGL is required for the 3D preview.</p>}>
+          <Scene preview={preview} view={view} frame={frame} ortho={ortho} grid={grid}
+            wireframe={display === 'Wireframe'} edges={display === 'Edges'} section={section ? sectionHeight : null}
+            annotations={annotations} onEdit={(name) => { setFull(false); onEdit(name); }} />
         </Canvas>
-      </div>
+      </PreviewBoundary>
 
-      {/* Bottom Floating Status Pill */}
-      <div className="absolute bottom-4 left-4 z-10 flex items-center gap-2 px-3 py-1.5 bg-white/90 backdrop-blur-md rounded-xl text-[11px] font-mono text-[#263750] border border-[#DFE5EF] shadow-subtle">
-        <span className="w-2 h-2 rounded-full bg-[#20A69A] animate-pulse"></span>
-        <span className="font-semibold text-[#163A75]">OpenCASCADE 7.9+</span>
-        <span className="text-[#DFE5EF]">|</span>
-        <span className="text-[#718096]">ISO AP214 B-Rep Manifold</span>
-        <span className="text-[#DFE5EF]">|</span>
-        <span className="text-[#718096]">Metric (mm)</span>
+      <div className="viewport-controls">
+        {onExpand && !full && <button className="icon" title="Open panel" aria-label="Open panel" onClick={onExpand}><PanelLeftOpen size={18} /></button>}
+        <div className="view-selects">
+          <label><Box size={16} />{view}<ChevronDown size={13} />
+            <select aria-label="Camera view" value={view} onChange={(event) => setView(event.target.value as View)}>
+              {Object.keys(views).map((preset) => <option key={preset}>{preset}</option>)}
+            </select>
+          </label>
+          <label><Layers size={16} />{display}<ChevronDown size={13} />
+            <select aria-label="Display style" value={display} onChange={(event) => setDisplay(event.target.value)}>
+              <option>Shaded</option><option>Edges</option><option>Wireframe</option>
+            </select>
+          </label>
+        </div>
       </div>
+      <div className="view-options">
+        <label className="icon" title="Viewport background">
+          <Sun size={18} />
+          <select aria-label="Viewport background" value={theme} onChange={(event) => setTheme(event.target.value as keyof typeof themes)}>
+            {Object.keys(themes).map((name) => <option key={name}>{name}</option>)}
+          </select>
+        </label>
+        <button className="icon" aria-label="Full viewport" title={full ? 'Exit full viewport (Esc)' : 'Full viewport'}
+          aria-pressed={full} onClick={() => setFull(!full)}>{full ? <Minimize2 size={18} /> : <Maximize2 size={18} />}</button>
+      </div>
+      <div className="view-tools">
+        <button aria-label="Fit model" title="Fit model" onClick={() => setFrame((previous) => previous + 1)}><Focus size={19} /></button>
+        <button aria-label="Orthographic projection" title="Orthographic projection" aria-pressed={ortho}
+          onClick={() => setOrtho(!ortho)}><ScanLine size={18} /></button>
+        <button aria-label="Floor grid" title="Floor grid" aria-pressed={grid} onClick={() => setGrid(!grid)}><Grid2X2 size={17} /></button>
+        <button aria-label="Section cut" title="Section cut" aria-pressed={section} disabled={!preview}
+          onClick={() => setSection(!section)}><Scissors size={18} /></button>
+        {source === '/impeller.glb' && <button aria-label="Dimensions" title="Dimensions" disabled={section} aria-pressed={annotations}
+          onClick={() => setAnnotations(!annotations)}><Ruler size={18} /></button>}
+      </div>
+      {section && sectionHeight !== null && (
+        <label className="viewport-section">
+          Section Z <strong>{sectionHeight.toFixed(2)} mm</strong>
+          <input aria-label="Section height" type="range" min={0} max={1} step={0.002}
+            value={sectionFraction} onChange={(event) => setSectionFraction(Number(event.target.value))} />
+        </label>
+      )}
+
+      {(busyLabel || !preview) && (
+        <div className={preview ? 'viewport-busy' : 'viewport-message'} role="status">
+          {failed && !busyLabel ? <Box size={22} /> : <LoaderCircle size={18} className="animate-spin" />}
+          <strong>{busyLabel || (failed ? 'Preview unavailable' : 'Loading preview')}</strong>
+        </div>
+      )}
     </div>
   );
-};
+}

@@ -1,6 +1,13 @@
-import React, { useRef } from 'react';
-import Editor, { OnMount } from '@monaco-editor/react';
+/// <reference types="vite/client" />
+import React from 'react';
+import Editor, { loader, OnMount } from '@monaco-editor/react';
+import * as monaco from 'monaco-editor/editor/editor.api.js';
+import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
+import 'monaco-editor/languages/definitions/python/register.js';
 import { Play, Copy, Check, Terminal, AlertCircle } from 'lucide-react';
+
+Object.assign(globalThis, { MonacoEnvironment: { getWorker: () => new EditorWorker() } });
+loader.config({ monaco });
 
 interface CodeEditorPaneProps {
   code: string;
@@ -20,14 +27,12 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   errorLine,
 }) => {
   const [copied, setCopied] = React.useState(false);
-  const editorRef = useRef<any>(null);
 
-  const handleEditorDidMount: OnMount = (editor, monaco) => {
-    editorRef.current = editor;
-
-    // Configure CadQuery Python snippet completions
-    monaco.languages.registerCompletionItemProvider('python', {
-      provideCompletionItems: (model: any, position: any) => {
+  const handleEditorDidMount: OnMount = (editor) => {
+    const provider = monaco.languages.registerCompletionItemProvider('python', {
+      provideCompletionItems: (model, position) => {
+        const word = model.getWordUntilPosition(position);
+        const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
         const suggestions = [
           {
             label: 'cq.Workplane("XY")',
@@ -64,9 +69,10 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             documentation: 'Apply fillets to filtered edges',
           },
         ];
-        return { suggestions: suggestions as any };
+        return { suggestions: suggestions.map((suggestion) => ({ ...suggestion, range })) };
       },
     });
+    editor.onDidDispose(() => provider.dispose());
   };
 
   const copyCode = () => {
@@ -82,7 +88,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
         <div className="flex items-center gap-2">
           <Terminal className="w-4 h-4 text-[#356AE6]" />
           <span className="text-xs font-mono font-bold text-[#163A75]">
-            script.py (CadQuery / OpenCASCADE)
+            script.py
           </span>
         </div>
 
@@ -98,7 +104,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
 
           <button
             onClick={onRecompile}
-            disabled={isCompiling}
+            disabled={isCompiling || !code.trim()}
             className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-xl bg-[#356AE6] hover:bg-[#2B58C4] disabled:opacity-50 text-white shadow-subtle transition cursor-pointer"
           >
             <Play className={`w-3.5 h-3.5 fill-current ${isCompiling ? 'animate-spin' : ''}`} />
@@ -126,6 +132,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             lineNumbers: 'on',
             lineDecorationsWidth: 6,
             renderLineHighlight: 'all',
+            readOnly: isCompiling,
           }}
         />
       </div>
